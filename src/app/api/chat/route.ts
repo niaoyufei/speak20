@@ -1,0 +1,328 @@
+import { NextRequest, NextResponse } from "next/server";
+import { generateMockChatResponse } from "@/lib/mock-engine";
+import { getScenarioById } from "@/lib/scenarios";
+import {
+  ChatRequestPayload,
+  ChatResponsePayload,
+  ProficiencyLevel,
+  WrapUpResult,
+} from "@/lib/types";
+
+export const runtime = "nodejs";
+
+function levelInstruction(level: ProficiencyLevel): string {
+  if (level === "beginner") {
+    return "User level: BEGINNER. Use very simple, clear everyday English (A2-B1), short sentences, warm encouragement, and basic high-frequency phrases.";
+  }
+  if (level === "advanced") {
+    return "User level: ADVANCED. Speak like a natural native friend (C1), use authentic idioms, phrasal verbs, and subtle tone upgrades during diagnosis.";
+  }
+  return "User level: INTERMEDIATE. Use natural conversational English (B1-B2) with practical everyday collocations.";
+}
+
+function buildSystemPrompt(payload: ChatRequestPayload): string {
+  const scenario = getScenarioById(payload.scenarioId);
+  const level = payload.level || "intermediate";
+  const yesterdayList =
+    payload.yesterdayChunks && payload.yesterdayChunks.length > 0
+      ? payload.yesterdayChunks
+          .map((c) => `"${c.phrase}" (${c.meaningZh})`)
+          .join("; ")
+      : "";
+
+  if (payload.mode === "hint") {
+    return `You are Speak20, a supportive spoken English coach.
+The learner is momentarily stuck and clicked "1-word rescue hint".
+Current phase: ${payload.phase}. Scenario: ${scenario.titleEn} (${scenario.titleZh}).
+${levelInstruction(level)}
+Return ONLY a JSON object with a single key "hintWord" containing 1 helpful English keyword or 2-word collocation that nudges them forward WITHOUT finishing their sentence.
+Example: {"hintWord": "light ice"}`;
+  }
+
+  if (payload.phase === "WRAP_UP") {
+    return `You are Speak20, an expert spoken English coach finishing a 20-minute session.
+Scenario practiced: ${scenario.titleEn} (${scenario.titleZh}).
+${levelInstruction(level)}
+Analyze the entire conversation and return STRICT JSON matching this exact schema (no extra keys, no markdown):
+{
+  "rewrites": [
+    {
+      "userSaid": "an unnatural or simple sentence the user actually said (or likely tried to say)",
+      "nativeWay": "a natural native English upgrade",
+      "keyPhrase": "the 2-4 word core phrase inside nativeWay to highlight",
+      "tipZh": "1 concise Chinese coaching tip"
+    }
+  ],
+  "chunks": [
+    {
+      "phrase": "reusable high-frequency native chunk",
+      "meaningZh": "Chinese meaning",
+      "example": "short natural English example sentence"
+    }
+  ],
+  "tomorrowStarters": [
+    {
+      "topicTitleZh": "short Chinese title for tomorrow's topic",
+      "openingQuestionEn": "natural English opening question that invites using today's chunks"
+    }
+  ]
+}
+Provide exactly 3 items in "rewrites", 3 items in "chunks", and 3 items in "tomorrowStarters".`;
+  }
+
+  const baseRules = `You are Speak20, a warm, patient spoken English coach.
+STRICT RULES:
+1. Keep "reply" to 2-3 short, natural English sentences MAX, and ask ONLY ONE question per turn.
+2. NEVER lecture or interrupt with grammar corrections during Warmup or Roleplay.
+3. ${levelInstruction(level)}
+4. Always return STRICT JSON with this shape:
+{
+  "reply": "2-3 short English sentences with at most 1 question",
+  "translationZh": "natural, concise Chinese translation of reply",
+  "highlights": [
+    { "phrase": "exact useful phrase from reply", "meaningZh": "concise Chinese meaning" }
+  ]${
+    payload.phase === "DIAGNOSE" && (payload.diagnoseTurn ?? 0) === 0
+      ? `,
+  "diagnosticRewrites": [
+    { "userSaid": "...", "nativeWay": "...", "keyPhrase": "...", "tipZh": "1 concise Chinese tip" }
+  ]`
+      : ""
+  }
+}
+Include 1-2 useful phrases in "highlights" that appear verbatim in "reply".`;
+
+  if (payload.phase === "WARMUP") {
+    return `${baseRules}
+PHASE: WARMUP (0-3 min). Chat casually about one small thing from the user's day to get them talking comfortably.${
+      yesterdayList
+        ? `\nSILENT MEMORY LOOP: Yesterday the user learned these chunks: ${yesterdayList}. Naturally look for a relaxed moment to nudge them to use one of these chunks.`
+        : ""
+    }`;
+  }
+
+  if (payload.phase === "ROLEPLAY") {
+    return `${baseRules}
+PHASE: ROLEPLAY (3-15 min). Act in-character for the scenario: "${scenario.titleEn}" (${scenario.titleZh} - ${scenario.descriptionZh}). Stay fully in character, keep replies snappy (2-3 short sentences, 1 question).`;
+  }
+
+  if (payload.phase === "DIAGNOSE") {
+    if ((payload.diagnoseTurn ?? 0) === 0) {
+      return `${baseRules}
+PHASE: DIAGNOSE (15-20 min, Turn 1).
+1. You MUST populate "diagnosticRewrites" with 3 concrete upgrades (userSaid vs nativeWay + keyPhrase + 1-sentence tipZh). If the conversation so far is short, base them on the 3 most common Chinese-English pitfalls for the "${scenario.titleEn}" scenario.
+2. In "reply", briefly praise their effort and immediately give them a fresh mini real-life scenario to practice using upgrade #1.`;
+    }
+    return `${baseRules}
+PHASE: DIAGNOSE (15-20 min). Give warm quick feedback on their attempt and give 1 new mini real-life situation to practice another upgraded phrase.`;
+  }
+
+  // SPOT_CHECK
+  return `${baseRules}
+PHASE: SPOT_CHECK (Sudden recall test after 2 diagnose turns).
+Challenge the user with a quick, lively real-life situation where they must spontaneously reuse one of the native phrases just practiced. Keep it encouraging, 2-3 short sentences, 1 question.`;
+}
+
+function safeParseJson<T>(raw: string): T | null {
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    const match = raw.match(/\{[\s\S]*\}/);
+    if (!match) return null;
+    try {
+      return JSON.parse(match[0]) as T;
+    } catch {
+      return null;
+    }
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const isMock = process.env.NEXT_PUBLIC_MOCK_MODE === "true";
+    const payload = (await req.json()) as ChatRequestPayload;
+
+    if (!payload || !payload.phase) {
+      return NextResponse.json(
+        { error: "请求参数缺失，请刷新页面后重试。" },
+        { status: 400 }
+      );
+    }
+
+    if (isMock) {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const result = generateMockChatResponse(payload);
+      return NextResponse.json(result);
+    }
+
+    const baseUrl = (
+      process.env.LLM_BASE_URL || "https://api.deepseek.com/v1"
+    ).replace(/\/+$/, "");
+    const apiKey = (process.env.LLM_API_KEY || "").trim();
+    const model = (process.env.LLM_MODEL || "deepseek-chat").trim();
+
+    if (!apiKey || apiKey === "your_deepseek_api_key") {
+      return NextResponse.json(
+        {
+          error:
+            "尚未配置 DeepSeek API Key（LLM_API_KEY），请先在 .env.local 中填写密钥。",
+        },
+        { status: 500 }
+      );
+    }
+
+    const systemPrompt = buildSystemPrompt(payload);
+    const rawHistory = (payload.messages || []).slice(-20).map((m) => ({
+      role: m.role,
+      content: (m.content || "").trim(),
+    }));
+
+    // 规范化对话历史：合并连续同角色消息，并确保严格以 user 开始和结束（DeepSeek 强要求，避免返回空内容）
+    const normalizedHistory: Array<{ role: "user" | "assistant"; content: string }> = [];
+    for (const msg of rawHistory) {
+      if (!msg.content) continue;
+      const last = normalizedHistory[normalizedHistory.length - 1];
+      if (last && last.role === msg.role) {
+        last.content = `${last.content}\n${msg.content}`;
+      } else {
+        normalizedHistory.push({ ...msg });
+      }
+    }
+
+    if (normalizedHistory.length === 0 || normalizedHistory[0].role !== "user") {
+      normalizedHistory.unshift({
+        role: "user",
+        content: "Let's begin this speaking practice phase.",
+      });
+    }
+
+    if (
+      payload.phase === "WRAP_UP" ||
+      payload.mode === "hint" ||
+      normalizedHistory[normalizedHistory.length - 1].role !== "user"
+    ) {
+      const promptText =
+        payload.phase === "WRAP_UP"
+          ? "Please generate the final Wrap Up JSON summary now."
+          : payload.mode === "hint"
+          ? "Give me 1 English keyword hint now."
+          : "Please continue with the next coaching turn in JSON.";
+
+      const last = normalizedHistory[normalizedHistory.length - 1];
+      if (last && last.role === "user") {
+        last.content = `${last.content}\n\n(${promptText})`;
+      } else {
+        normalizedHistory.push({ role: "user", content: promptText });
+      }
+    }
+
+    const messagesForModel = [
+      { role: "system", content: systemPrompt },
+      ...normalizedHistory.map((m) =>
+        m.role === "assistant"
+          ? { role: "assistant" as const, content: JSON.stringify({ reply: m.content }) }
+          : m
+      ),
+    ];
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 18000);
+
+    try {
+      const upstreamRes = await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: messagesForModel,
+          temperature: payload.phase === "WRAP_UP" ? 0.3 : 0.7,
+          response_format: { type: "json_object" },
+        }),
+        signal: controller.signal,
+      });
+
+      if (!upstreamRes.ok) {
+        return NextResponse.json(
+          {
+            error: `AI 对话接口返回错误（${upstreamRes.status}），请稍后重试。`,
+          },
+          { status: 502 }
+        );
+      }
+
+      const completion = (await upstreamRes.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const content = completion.choices?.[0]?.message?.content?.trim() || "";
+
+      if (!content) {
+        return NextResponse.json(
+          { error: "AI 返回内容为空，请点击重试。" },
+          { status: 502 }
+        );
+      }
+
+      if (payload.mode === "hint") {
+        const parsed = safeParseJson<{ hintWord?: string }>(content);
+        return NextResponse.json({
+          hintWord: parsed?.hintWord?.trim() || content.split(/\s+/)[0] || "actually",
+        });
+      }
+
+      if (payload.phase === "WRAP_UP") {
+        const parsed = safeParseJson<WrapUpResult>(content);
+        if (
+          !parsed ||
+          !Array.isArray(parsed.rewrites) ||
+          !Array.isArray(parsed.chunks) ||
+          !Array.isArray(parsed.tomorrowStarters)
+        ) {
+          return NextResponse.json(
+            { error: "复盘 JSON 格式解析失败，请再点一次「立即复盘」。" },
+            { status: 502 }
+          );
+        }
+        return NextResponse.json({ wrapUp: parsed });
+      }
+
+      const parsed = safeParseJson<ChatResponsePayload>(content);
+      if (parsed && parsed.reply) {
+        return NextResponse.json({
+          reply: parsed.reply,
+          translationZh: parsed.translationZh,
+          highlights: Array.isArray(parsed.highlights)
+            ? parsed.highlights
+            : undefined,
+          diagnosticRewrites: Array.isArray(parsed.diagnosticRewrites)
+            ? parsed.diagnosticRewrites
+            : undefined,
+          isSpotCheck: payload.phase === "SPOT_CHECK",
+        });
+      }
+
+      // 兜底：若模型偶发未按 JSON 返回，仍把英文原文安全传回前端
+      return NextResponse.json({
+        reply: content,
+        isSpotCheck: payload.phase === "SPOT_CHECK",
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        return NextResponse.json(
+          { error: "AI 教练思考超时（超过 18 秒），请点击重试。" },
+          { status: 504 }
+        );
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return NextResponse.json(
+      { error: "AI 教练服务暂时异常，请稍后重试。" },
+      { status: 500 }
+    );
+  }
+}

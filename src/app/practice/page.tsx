@@ -1,0 +1,839 @@
+"use client";
+
+import { ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import {
+  BookmarkPlus,
+  Check,
+  Languages,
+  Sparkles,
+  Volume2,
+  Zap,
+} from "lucide-react";
+import DiagnosticCard from "@/components/DiagnosticCard";
+import PhaseProgressBar from "@/components/PhaseProgressBar";
+import VocabDrawer from "@/components/VocabDrawer";
+import VoiceControlBar from "@/components/VoiceControlBar";
+import WrapUpModal from "@/components/WrapUpModal";
+import { fetchWithTimeout } from "@/lib/fetch-utils";
+import { getScenarioById } from "@/lib/scenarios";
+import {
+  getAuthState,
+  getLastWrapUp,
+  saveChunksToLibrary,
+  saveLastWrapUp,
+} from "@/lib/storage";
+import {
+  ChatMessage,
+  ChatResponsePayload,
+  ChunkItem,
+  HighlightPhrase,
+  ProficiencyLevel,
+  SessionPhase,
+  VoiceOptionId,
+  WrapUpResult,
+} from "@/lib/types";
+
+const WARMUP_END_SECONDS = 3 * 60;
+const ROLEPLAY_END_SECONDS = 15 * 60;
+const SESSION_TOTAL_SECONDS = 20 * 60;
+
+function renderHighlightedContent(
+  text: string,
+  highlights: HighlightPhrase[] | undefined,
+  onSelectPhrase: (phrase: HighlightPhrase) => void
+): ReactNode {
+  if (!highlights || highlights.length === 0) return text;
+
+  const matches: Array<{ start: number; end: number; item: HighlightPhrase }> = [];
+  const lowerText = text.toLowerCase();
+
+  for (const item of highlights) {
+    const key = item.phrase.trim();
+    if (!key) continue;
+    const idx = lowerText.indexOf(key.toLowerCase());
+    if (idx !== -1) {
+      const end = idx + key.length;
+      const overlaps = matches.some(
+        (m) => !(end <= m.start || idx >= m.end)
+      );
+      if (!overlaps) {
+        matches.push({ start: idx, end, item });
+      }
+    }
+  }
+
+  if (matches.length === 0) return text;
+  matches.sort((a, b) => a.start - b.start);
+
+  const nodes: ReactNode[] = [];
+  let cursor = 0;
+
+  matches.forEach((m, i) => {
+    if (m.start > cursor) {
+      nodes.push(text.slice(cursor, m.start));
+    }
+    const snippet = text.slice(m.start, m.end);
+    nodes.push(
+      <button
+        key={`${m.start}-${i}`}
+        type="button"
+        onClick={() => onSelectPhrase(m.item)}
+        className="mx-0.5 inline rounded-md bg-indigo-50 px-1.5 py-0.5 font-semibold text-indigo-800 underline decoration-indigo-300 decoration-dotted underline-offset-2 transition hover:bg-indigo-100"
+      >
+        {snippet}
+      </button>
+    );
+    cursor = m.end;
+  });
+
+  if (cursor < text.length) {
+    nodes.push(text.slice(cursor));
+  }
+
+  return nodes;
+}
+
+function PracticeSessionInner() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const scenarioId = searchParams.get("scenario") || "cafe-restaurant";
+  const levelParam = searchParams.get("level") as ProficiencyLevel | null;
+  const level: ProficiencyLevel =
+    levelParam === "beginner" ||
+    levelParam === "intermediate" ||
+    levelParam === "advanced"
+      ? levelParam
+      : "intermediate";
+  const starterQuestion = searchParams.get("starterQuestion");
+  const starterTopic = searchParams.get("starterTopic");
+  const scenario = getScenarioById(scenarioId);
+
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [phase, setPhase] = useState<SessionPhase>("WARMUP");
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  const [hintWord, setHintWord] = useState<string | null>(null);
+  const [hintLoading, setHintLoading] = useState(false);
+
+  // 双语翻译默认隐藏，点击单条气泡或顶部开关才显示
+  const [showAllTranslations, setShowAllTranslations] = useState(false);
+  const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set());
+
+  // 点击高亮词块后展示释义和收藏提示
+  const [activePhraseMap, setActivePhraseMap] = useState<
+    Record<string, HighlightPhrase>
+  >({});
+  const [savedPhrases, setSavedPhrases] = useState<Set<string>>(new Set());
+
+  // 音色、语速与场景词袋抽屉
+  const [voice, setVoice] = useState<VoiceOptionId>("en-US-JennyNeural");
+  const [speechRate, setSpeechRate] = useState<number>(1.0);
+  const [vocabOpen, setVocabOpen] = useState(false);
+
+  const [diagnoseUserTurns, setDiagnoseUserTurns] = useState(0);
+  const [yesterdayChunks, setYesterdayChunks] = useState<ChunkItem[]>([]);
+  const [wrapUpResult, setWrapUpResult] = useState<WrapUpResult | null>(null);
+  const [wrapUpOpen, setWrapUpOpen] = useState(false);
+
+  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const phaseTriggeredRef = useRef<Set<SessionPhase>>(new Set(["WARMUP"]));
+  const userTurnCountRef = useRef(0);
+  const messagesRef = useRef<ChatMessage[]>([]);
+  messagesRef.current = messages;
+
+  // 朗读英文：优先调用 /api/tts（msedge-tts 真人神经语音），超时或失败自动降级 window.speechSynthesis
+  const speakEnglish = useCallback(
+    async (text: string) => {
+      if (!text.trim() || typeof window === "undefined") return;
+
+      if (activeAudioRef.current) {
+        activeAudioRef.current.pause();
+        activeAudioRef.current = null;
+      }
+
+      const fallbackSpeak = () => {
+        if (!("speechSynthesis" in window)) return;
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = voice.startsWith("en-GB") ? "en-GB" : "en-US";
+        utter.rate = speechRate;
+        window.speechSynthesis.speak(utter);
+      };
+
+      try {
+        const res = await fetchWithTimeout(
+          "/api/tts",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text, voice, rate: speechRate }),
+          },
+          18000
+        );
+
+        const contentType = res.headers.get("content-type") || "";
+        if (res.ok && contentType.includes("audio/mpeg")) {
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const audio = new Audio(url);
+          activeAudioRef.current = audio;
+          audio.onended = () => {
+            URL.revokeObjectURL(url);
+            if (activeAudioRef.current === audio) {
+              activeAudioRef.current = null;
+            }
+          };
+          await audio.play();
+          return;
+        }
+        fallbackSpeak();
+      } catch {
+        fallbackSpeak();
+      }
+    },
+    [speechRate, voice]
+  );
+
+  // 初始化检查暗号 + 读取昨日词块 + 开场破冰问题
+  useEffect(() => {
+    const auth = getAuthState();
+    if (!auth?.verified) {
+      router.replace("/");
+      return;
+    }
+
+    const last = getLastWrapUp();
+    if (last?.chunks?.length) {
+      setYesterdayChunks(last.chunks);
+    }
+
+    const openingText = starterQuestion
+      ? starterQuestion
+      : "Hey! Ready for our 20-minute chat? Tell me one small thing that happened to you today.";
+    const openingZh = starterQuestion
+      ? "（昨日延续话题开场，点击上方或尝试直接用英文回答吧）"
+      : "嗨！准备好开始今天 20 分钟的英语聊天了吗？随便跟我聊聊今天发生的一件小事吧。";
+
+    const initMsg: ChatMessage = {
+      id: `init-${Date.now()}`,
+      role: "assistant",
+      content: openingText,
+      translationZh: openingZh,
+      phase: "WARMUP",
+      timestamp: Date.now(),
+    };
+    setMessages([initMsg]);
+  }, [router, starterQuestion]);
+
+  useEffect(() => {
+    scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, isProcessing]);
+
+  useEffect(() => {
+    return () => {
+      if (activeAudioRef.current) {
+        activeAudioRef.current.pause();
+      }
+    };
+  }, []);
+
+  // 调用 /api/chat
+  const requestCoach = useCallback(
+    async (
+      nextPhase: SessionPhase,
+      history: ChatMessage[],
+      nextDiagnoseTurn: number
+    ) => {
+      setIsProcessing(true);
+      setErrorBanner(null);
+      try {
+        const compactHistory = history
+          .filter((m) => m.role === "user" || m.role === "assistant")
+          .map((m) => ({
+            role: m.role as "user" | "assistant",
+            content: m.content,
+          }));
+
+        const res = await fetchWithTimeout(
+          "/api/chat",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              messages: compactHistory,
+              phase: nextPhase,
+              scenarioId: scenario.id,
+              level,
+              yesterdayChunks,
+              mode: "chat",
+              diagnoseTurn: nextDiagnoseTurn,
+            }),
+          },
+          20000
+        );
+
+        const data = (await res.json()) as ChatResponsePayload;
+        if (!res.ok || data.error) {
+          throw new Error(data.error || "AI 教练暂时无响应，请稍后重试。");
+        }
+
+        if (nextPhase === "WRAP_UP" && data.wrapUp) {
+          saveLastWrapUp(data.wrapUp);
+          setWrapUpResult(data.wrapUp);
+          setWrapUpOpen(true);
+          return true;
+        }
+
+        if (data.reply) {
+          const aiMsg: ChatMessage = {
+            id: `ai-${Date.now()}`,
+            role: "assistant",
+            content: data.reply,
+            translationZh: data.translationZh,
+            highlights: data.highlights,
+            phase: nextPhase,
+            timestamp: Date.now(),
+            isSpotCheck: Boolean(data.isSpotCheck || nextPhase === "SPOT_CHECK"),
+            diagnosticRewrites: data.diagnosticRewrites,
+          };
+          setMessages((prev) => [...prev, aiMsg]);
+          void speakEnglish(data.reply);
+          return true;
+        }
+        return false;
+      } catch (err) {
+        setErrorBanner(
+          err instanceof Error ? err.message : "网络异常，请点击重试。"
+        );
+        return false;
+      } finally {
+        setIsProcessing(false);
+      }
+    },
+    [level, scenario.id, speakEnglish, yesterdayChunks]
+  );
+
+  // 触发阶段切换
+  const enterPhase = useCallback(
+    (targetPhase: SessionPhase, forceTimeSeconds?: number) => {
+      if (typeof forceTimeSeconds === "number") {
+        setElapsedSeconds(forceTimeSeconds);
+      }
+      setPhase(targetPhase);
+      setHintWord(null);
+
+      if (phaseTriggeredRef.current.has(targetPhase)) return;
+      phaseTriggeredRef.current.add(targetPhase);
+
+      if (targetPhase === "ROLEPLAY") {
+        const divider: ChatMessage = {
+          id: `sys-roleplay-${Date.now()}`,
+          role: "system",
+          content: `已进入阶段二 · 场景实战：${scenario.titleZh}（${scenario.titleEn}）`,
+          phase: "ROLEPLAY",
+          timestamp: Date.now(),
+        };
+        const opening: ChatMessage = {
+          id: `ai-roleplay-${Date.now() + 1}`,
+          role: "assistant",
+          content: scenario.openingLineEn,
+          translationZh: scenario.openingLineZh,
+          phase: "ROLEPLAY",
+          timestamp: Date.now() + 1,
+        };
+        setMessages((prev) => [...prev, divider, opening]);
+        void speakEnglish(scenario.openingLineEn);
+        return;
+      }
+
+      if (targetPhase === "DIAGNOSE") {
+        const divider: ChatMessage = {
+          id: `sys-diagnose-${Date.now()}`,
+          role: "system",
+          content: "已进入阶段三 · 停顿诊断与地道升级（交互 2 轮后自动突击抽查）",
+          phase: "DIAGNOSE",
+          timestamp: Date.now(),
+        };
+        const nextHistory = [...messagesRef.current, divider];
+        setMessages(nextHistory);
+        void requestCoach("DIAGNOSE", nextHistory, 0);
+        return;
+      }
+
+      if (targetPhase === "SPOT_CHECK") {
+        const divider: ChatMessage = {
+          id: `sys-spot-${Date.now()}`,
+          role: "system",
+          content: "⚡ 状态机自动触发 · 突击抽查（Spot-Check）",
+          phase: "SPOT_CHECK",
+          timestamp: Date.now(),
+          isSpotCheck: true,
+        };
+        const nextHistory = [...messagesRef.current, divider];
+        setMessages(nextHistory);
+        void requestCoach("SPOT_CHECK", nextHistory, 2);
+        return;
+      }
+
+      if (targetPhase === "WRAP_UP") {
+        void requestCoach("WRAP_UP", messagesRef.current, diagnoseUserTurns);
+      }
+    },
+    [
+      diagnoseUserTurns,
+      requestCoach,
+      scenario.openingLineEn,
+      scenario.openingLineZh,
+      scenario.titleEn,
+      scenario.titleZh,
+      speakEnglish,
+    ]
+  );
+
+  // 20 分钟倒计时自动接管状态机
+  useEffect(() => {
+    if (phase === "WRAP_UP") return;
+
+    const timer = setInterval(() => {
+      setElapsedSeconds((prev) => {
+        const next = prev + 1;
+        if (next === WARMUP_END_SECONDS && !phaseTriggeredRef.current.has("ROLEPLAY")) {
+          queueMicrotask(() => enterPhase("ROLEPLAY"));
+        } else if (
+          next === ROLEPLAY_END_SECONDS &&
+          !phaseTriggeredRef.current.has("DIAGNOSE")
+        ) {
+          queueMicrotask(() => enterPhase("DIAGNOSE"));
+        } else if (
+          next >= SESSION_TOTAL_SECONDS &&
+          !phaseTriggeredRef.current.has("WRAP_UP")
+        ) {
+          queueMicrotask(() => enterPhase("WRAP_UP"));
+        }
+        return Math.min(SESSION_TOTAL_SECONDS, next);
+      });
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [enterPhase, phase]);
+
+  async function handleUserUtterance(text: string) {
+    const clean = text.trim();
+    if (!clean || isProcessing) return;
+
+    setHintWord(null);
+    userTurnCountRef.current += 1;
+
+    const userMsg: ChatMessage = {
+      id: `user-${Date.now()}`,
+      role: "user",
+      content: clean,
+      phase,
+      timestamp: Date.now(),
+    };
+    const nextHistory = [...messagesRef.current, userMsg];
+    setMessages(nextHistory);
+
+    if (phase === "DIAGNOSE") {
+      const nextDiagnoseTurns = diagnoseUserTurns + 1;
+
+      if (nextDiagnoseTurns >= 2 && !phaseTriggeredRef.current.has("SPOT_CHECK")) {
+        const divider: ChatMessage = {
+          id: `sys-spot-${Date.now() + 1}`,
+          role: "system",
+          content: "⚡ 已完成 2 轮诊断练习 · 状态机自动注入「突击抽查」",
+          phase: "SPOT_CHECK",
+          timestamp: Date.now() + 1,
+          isSpotCheck: true,
+        };
+        const withDivider = [...nextHistory, divider];
+        const ok = await requestCoach("SPOT_CHECK", withDivider, nextDiagnoseTurns);
+        if (ok) {
+          phaseTriggeredRef.current.add("SPOT_CHECK");
+          setPhase("SPOT_CHECK");
+          setDiagnoseUserTurns(nextDiagnoseTurns);
+          setMessages((prev) => {
+            const lastAi = prev[prev.length - 1];
+            return [...nextHistory, divider, ...(lastAi?.role === "assistant" ? [lastAi] : [])];
+          });
+        }
+        return;
+      }
+
+      const ok = await requestCoach("DIAGNOSE", nextHistory, nextDiagnoseTurns);
+      if (ok) {
+        setDiagnoseUserTurns(nextDiagnoseTurns);
+      }
+      return;
+    }
+
+    if (phase === "SPOT_CHECK") {
+      const nextTurn = diagnoseUserTurns + 1;
+      const ok = await requestCoach("SPOT_CHECK", nextHistory, nextTurn);
+      if (ok) {
+        setDiagnoseUserTurns(nextTurn);
+      }
+      return;
+    }
+
+    await requestCoach(phase, nextHistory, diagnoseUserTurns);
+  }
+
+  async function handleSendAudio(blob: Blob, mimeType: string) {
+    setIsProcessing(true);
+    setErrorBanner(null);
+    try {
+      const formData = new FormData();
+      const ext = mimeType.includes("mp4") ? "m4a" : "webm";
+      formData.append("file", blob, `recording.${ext}`);
+      formData.append("phase", phase);
+      formData.append("scenarioId", scenario.id);
+      formData.append("turnIndex", String(userTurnCountRef.current));
+
+      const res = await fetchWithTimeout("/api/stt", {
+        method: "POST",
+        body: formData,
+      });
+      const data = (await res.json()) as { text?: string; error?: string };
+
+      if (!res.ok || !data.text) {
+        throw new Error(data.error || "语音转文字失败，请重试。");
+      }
+
+      setIsProcessing(false);
+      await handleUserUtterance(data.text);
+    } catch (err) {
+      setIsProcessing(false);
+      setErrorBanner(
+        err instanceof Error ? err.message : "语音识别失败，请重试。"
+      );
+    }
+  }
+
+  async function handleRequestHint() {
+    if (hintLoading || isProcessing) return;
+    setHintLoading(true);
+    setErrorBanner(null);
+    try {
+      const compactHistory = messagesRef.current
+        .filter((m) => m.role === "user" || m.role === "assistant")
+        .map((m) => ({
+          role: m.role as "user" | "assistant",
+          content: m.content,
+        }));
+
+      const res = await fetchWithTimeout("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: compactHistory,
+          phase,
+          scenarioId: scenario.id,
+          level,
+          mode: "hint",
+        }),
+      });
+      const data = (await res.json()) as ChatResponsePayload;
+      if (!res.ok || !data.hintWord) {
+        throw new Error(data.error || "暂时没拿到提示词，请重试。");
+      }
+      setHintWord(data.hintWord);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "获取卡壳提示失败，请重试。"
+      );
+    } finally {
+      setHintLoading(false);
+    }
+  }
+
+  function handleFastForward() {
+    if (phase === "WARMUP") {
+      enterPhase("ROLEPLAY", WARMUP_END_SECONDS);
+    } else if (phase === "ROLEPLAY") {
+      enterPhase("DIAGNOSE", ROLEPLAY_END_SECONDS);
+    } else if (phase === "DIAGNOSE") {
+      enterPhase("SPOT_CHECK", ROLEPLAY_END_SECONDS + 180);
+    } else if (phase === "SPOT_CHECK") {
+      enterPhase("WRAP_UP", SESSION_TOTAL_SECONDS);
+    }
+  }
+
+  function toggleSingleTranslation(id: string) {
+    setRevealedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }
+
+  function handleSaveHighlight(item: HighlightPhrase, fallbackExample: string) {
+    saveChunksToLibrary([
+      {
+        phrase: item.phrase,
+        meaningZh: item.meaningZh,
+        example: item.example || fallbackExample,
+      },
+    ]);
+    setSavedPhrases((prev) => new Set(prev).add(item.phrase));
+  }
+
+  return (
+    <div className="flex h-dvh flex-col overflow-hidden bg-[#f6f7fb]">
+      <PhaseProgressBar
+        elapsedSeconds={elapsedSeconds}
+        phase={phase}
+        scenarioTitleZh={scenario.titleZh}
+        diagnoseTurns={diagnoseUserTurns}
+        showAllTranslations={showAllTranslations}
+        voice={voice}
+        speechRate={speechRate}
+        onBack={() => router.push("/")}
+        onFastForward={handleFastForward}
+        onJumpDiagnose={() => enterPhase("DIAGNOSE", ROLEPLAY_END_SECONDS)}
+        onWrapUpNow={() => {
+          if (wrapUpResult) {
+            setWrapUpOpen(true);
+          } else {
+            enterPhase("WRAP_UP", SESSION_TOTAL_SECONDS);
+          }
+        }}
+        onOpenVocab={() => setVocabOpen(true)}
+        onToggleTranslations={() => setShowAllTranslations((prev) => !prev)}
+        onChangeVoice={(v) => setVoice(v)}
+        onChangeRate={(r) => setSpeechRate(r)}
+      />
+
+      {starterTopic && (
+        <div className="mx-3.5 mt-2.5 flex items-center gap-2 rounded-xl bg-amber-50 px-3 py-2 text-[11px] text-amber-800 ring-1 ring-amber-200/70">
+          <Sparkles className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+          <span className="truncate">
+            昨日延续话题：<strong>{starterTopic}</strong>（已静默注入昨日词块）
+          </span>
+        </div>
+      )}
+
+      {errorBanner && (
+        <div className="mx-3.5 mt-2.5 flex items-center justify-between gap-2 rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-700 ring-1 ring-rose-200">
+          <span>{errorBanner}</span>
+          <button
+            type="button"
+            onClick={() => setErrorBanner(null)}
+            className="shrink-0 font-semibold underline"
+          >
+            知道了
+          </button>
+        </div>
+      )}
+
+      {/* 对话消息流 */}
+      <main className="flex-1 space-y-3.5 overflow-y-auto px-3.5 py-4">
+        {messages.map((msg) => {
+          if (msg.role === "system") {
+            return (
+              <div key={msg.id} className="flex justify-center py-1">
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold ${
+                    msg.isSpotCheck
+                      ? "bg-rose-100 text-rose-700 ring-1 ring-rose-200"
+                      : "bg-slate-200/70 text-slate-600"
+                  }`}
+                >
+                  {msg.isSpotCheck && <Zap className="h-3 w-3" />}
+                  {msg.content}
+                </span>
+              </div>
+            );
+          }
+
+          if (msg.role === "user") {
+            return (
+              <div key={msg.id} className="flex justify-end">
+                <div className="max-w-[82%] rounded-2xl rounded-br-md bg-indigo-600 px-3.5 py-2.5 text-sm leading-relaxed text-white shadow-xs">
+                  {msg.content}
+                </div>
+              </div>
+            );
+          }
+
+          const isZhVisible = showAllTranslations || revealedIds.has(msg.id);
+          const selectedPhrase = activePhraseMap[msg.id];
+
+          return (
+            <div key={msg.id} className="space-y-2">
+              {msg.diagnosticRewrites && msg.diagnosticRewrites.length > 0 && (
+                <DiagnosticCard
+                  rewrites={msg.diagnosticRewrites}
+                  onSpeak={(text) => void speakEnglish(text)}
+                />
+              )}
+
+              <div className="flex items-start gap-2">
+                <div
+                  className={`max-w-[88%] rounded-2xl rounded-bl-md border px-3.5 py-2.5 text-sm leading-relaxed shadow-2xs ${
+                    msg.isSpotCheck
+                      ? "border-rose-200 bg-rose-50/70 text-slate-900"
+                      : "border-slate-200/80 bg-white text-slate-800"
+                  }`}
+                >
+                  {msg.isSpotCheck && (
+                    <div className="mb-1 inline-flex items-center gap-1 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                      <Zap className="h-2.5 w-2.5" />
+                      突击抽查 Spot-Check
+                    </div>
+                  )}
+
+                  {/* 英文内容（重点词组自带柔和胶囊高亮，点击可看释义并收藏） */}
+                  <p>
+                    {renderHighlightedContent(
+                      msg.content,
+                      msg.highlights,
+                      (phrase) =>
+                        setActivePhraseMap((prev) => ({
+                          ...prev,
+                          [msg.id]: phrase,
+                        }))
+                    )}
+                  </p>
+
+                  {/* 点击高亮词块后的轻量释义条 */}
+                  {selectedPhrase && (
+                    <div className="mt-2 flex items-center justify-between gap-2 rounded-xl bg-indigo-50/80 px-2.5 py-1.5 text-xs text-indigo-900 ring-1 ring-indigo-100">
+                      <div className="min-w-0 flex-1">
+                        <span className="font-bold">{selectedPhrase.phrase}</span>
+                        <span className="mx-1 text-indigo-400">·</span>
+                        <span>{selectedPhrase.meaningZh}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleSaveHighlight(selectedPhrase, msg.content)
+                        }
+                        disabled={savedPhrases.has(selectedPhrase.phrase)}
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          savedPhrases.has(selectedPhrase.phrase)
+                            ? "bg-emerald-100 text-emerald-700"
+                            : "bg-white text-indigo-700 ring-1 ring-indigo-200"
+                        }`}
+                      >
+                        {savedPhrases.has(selectedPhrase.phrase) ? (
+                          <>
+                            <Check className="h-2.5 w-2.5" />
+                            已存
+                          </>
+                        ) : (
+                          <>
+                            <BookmarkPlus className="h-2.5 w-2.5" />
+                            收藏
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+
+                  {/* 中文译文（默认隐藏，点击查看） */}
+                  {msg.translationZh && isZhVisible && (
+                    <p className="mt-2 border-t border-slate-100 pt-1.5 text-xs leading-relaxed text-slate-500">
+                      {msg.translationZh}
+                    </p>
+                  )}
+
+                  {/* 气泡底部操作：查看译文 + 真人朗读 */}
+                  <div className="mt-2 flex items-center justify-end gap-1.5">
+                    {msg.translationZh && !showAllTranslations && (
+                      <button
+                        type="button"
+                        onClick={() => toggleSingleTranslation(msg.id)}
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition active:scale-95 ${
+                          isZhVisible
+                            ? "bg-emerald-50 text-emerald-700"
+                            : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
+                        }`}
+                      >
+                        <Languages className="h-3 w-3" />
+                        {isZhVisible ? "收起中文" : "看中文"}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => void speakEnglish(msg.content)}
+                      className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-600 active:scale-95 hover:bg-indigo-50 hover:text-indigo-700"
+                    >
+                      <Volume2 className="h-3 w-3" />
+                      再听一遍
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+
+        {isProcessing && (
+          <div className="flex items-center gap-2 text-xs text-slate-400">
+            <span className="inline-block h-2 w-2 animate-bounce rounded-full bg-indigo-400" />
+            <span className="inline-block h-2 w-2 animate-bounce rounded-full bg-indigo-400 [animation-delay:120ms]" />
+            <span className="inline-block h-2 w-2 animate-bounce rounded-full bg-indigo-400 [animation-delay:240ms]" />
+            <span>AI 私教正在组织回复...</span>
+          </div>
+        )}
+
+        <div ref={scrollEndRef} />
+      </main>
+
+      {/* 底部防抢话录音控制区 */}
+      <VoiceControlBar
+        disabled={phase === "WRAP_UP"}
+        isProcessing={isProcessing}
+        hintWord={hintWord}
+        hintLoading={hintLoading}
+        onRequestHint={() => void handleRequestHint()}
+        onClearHint={() => setHintWord(null)}
+        onSendAudio={(blob, mime) => void handleSendAudio(blob, mime)}
+        onSendText={(text) => void handleUserUtterance(text)}
+      />
+
+      {/* 场景高频词袋抽屉 */}
+      <VocabDrawer
+        open={vocabOpen}
+        scenario={scenario}
+        defaultLevel={level}
+        onClose={() => setVocabOpen(false)}
+        onSpeak={(text) => void speakEnglish(text)}
+      />
+
+      {/* 阶段四：Wrap Up 复盘弹窗 */}
+      <WrapUpModal
+        open={wrapUpOpen}
+        result={wrapUpResult}
+        elapsedSeconds={elapsedSeconds}
+        scenarioTitleZh={scenario.titleZh}
+        onClose={() => setWrapUpOpen(false)}
+        onFinishHome={() => router.push("/")}
+      />
+    </div>
+  );
+}
+
+export default function PracticePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex flex-1 items-center justify-center p-6">
+          <div className="h-8 w-8 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent" />
+        </div>
+      }
+    >
+      <PracticeSessionInner />
+    </Suspense>
+  );
+}

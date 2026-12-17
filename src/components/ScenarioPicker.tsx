@@ -1,34 +1,47 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Check, Dices, Sparkles } from "lucide-react";
-import { SCENARIOS, getRandomScenario } from "@/lib/scenarios";
-import { Scenario } from "@/lib/types";
+import { getRandomScenario, getScenariosByTrack } from "@/lib/scenarios";
+import { getTrackConfig } from "@/lib/tracks";
+import { AgeTrack, Scenario } from "@/lib/types";
 
 interface ScenarioPickerProps {
+  track: AgeTrack;
   selectedId: string;
   onSelect: (scenario: Scenario) => void;
 }
 
-const CATEGORIES = ["全部", "生活", "出行", "职场", "社交"] as const;
-
 export default function ScenarioPicker({
+  track,
   selectedId,
   onSelect,
 }: ScenarioPickerProps) {
-  const [category, setCategory] =
-    useState<(typeof CATEGORIES)[number]>("全部");
+  const scenarios = useMemo(() => getScenariosByTrack(track), [track]);
+  const trackCfg = getTrackConfig(track);
+
+  const categories = useMemo(() => {
+    const unique = Array.from(new Set(scenarios.map((s) => s.category)));
+    return ["全部", ...unique];
+  }, [scenarios]);
+
+  const [category, setCategory] = useState<string>("全部");
   const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    setCategory("全部");
+    setExpanded(false);
+  }, [track]);
 
   const filtered =
     category === "全部"
-      ? SCENARIOS
-      : SCENARIOS.filter((s) => s.category === category);
+      ? scenarios
+      : scenarios.filter((s) => s.category === category);
 
   const visibleList = expanded ? filtered : filtered.slice(0, 6);
 
   function handleRandomDraw() {
-    const picked = getRandomScenario(selectedId);
+    const picked = getRandomScenario(selectedId, track);
     onSelect(picked);
   }
 
@@ -37,7 +50,7 @@ export default function ScenarioPicker({
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-sm font-bold text-slate-900">
-            阶段二实战场景池（15 选 1）
+            {trackCfg.label} · 专属场景池（{scenarios.length} 选 1）
           </h2>
           <p className="text-xs text-slate-500">
             热身结束后自动切入，支持抽签或自选
@@ -46,7 +59,7 @@ export default function ScenarioPicker({
         <button
           type="button"
           onClick={handleRandomDraw}
-          className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition active:scale-95 hover:bg-indigo-100"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition active:scale-95 hover:bg-indigo-100"
         >
           <Dices className="h-3.5 w-3.5" />
           随机抽签
@@ -55,7 +68,7 @@ export default function ScenarioPicker({
 
       {/* 分类筛选胶囊 */}
       <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5">
-        {CATEGORIES.map((cat) => {
+        {categories.map((cat) => {
           const active = category === cat;
           return (
             <button
@@ -74,7 +87,7 @@ export default function ScenarioPicker({
         })}
       </div>
 
-      {/* 场景网格卡片 */}
+      {/* 场景卡片 */}
       <div className="grid grid-cols-1 gap-2">
         {visibleList.map((scenario) => {
           const isSelected = scenario.id === selectedId;

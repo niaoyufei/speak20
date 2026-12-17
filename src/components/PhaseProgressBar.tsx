@@ -9,11 +9,12 @@ import {
   Languages,
   SlidersHorizontal,
 } from "lucide-react";
-import { SessionPhase, VoiceOptionId } from "@/lib/types";
+import { SessionPhase, TrackConfig, VoiceOptionId } from "@/lib/types";
 
 interface PhaseProgressBarProps {
   elapsedSeconds: number;
   phase: SessionPhase;
+  trackConfig: TrackConfig;
   scenarioTitleZh: string;
   diagnoseTurns: number;
   showAllTranslations: boolean;
@@ -29,18 +30,14 @@ interface PhaseProgressBarProps {
   onChangeRate: (rate: number) => void;
 }
 
-const TOTAL_SECONDS = 20 * 60;
-const WARMUP_END = 3 * 60;
-const ROLEPLAY_END = 15 * 60;
-
 const VOICE_OPTIONS: Array<{ id: VoiceOptionId; label: string }> = [
   { id: "en-US-JennyNeural", label: "美式女声" },
   { id: "en-US-GuyNeural", label: "美式男声" },
   { id: "en-GB-SoniaNeural", label: "英式女声" },
 ];
 
-function formatClock(seconds: number): string {
-  const clamped = Math.max(0, Math.min(TOTAL_SECONDS, seconds));
+function formatClock(seconds: number, totalSeconds: number): string {
+  const clamped = Math.max(0, Math.min(totalSeconds, seconds));
   const mm = String(Math.floor(clamped / 60)).padStart(2, "0");
   const ss = String(clamped % 60).padStart(2, "0");
   return `${mm}:${ss}`;
@@ -49,6 +46,7 @@ function formatClock(seconds: number): string {
 export default function PhaseProgressBar({
   elapsedSeconds,
   phase,
+  trackConfig,
   scenarioTitleZh,
   diagnoseTurns,
   showAllTranslations,
@@ -66,30 +64,34 @@ export default function PhaseProgressBar({
   const [audioMenuOpen, setAudioMenuOpen] = useState(false);
   const isMock = process.env.NEXT_PUBLIC_MOCK_MODE === "true";
 
-  const warmupPct = Math.min(100, (elapsedSeconds / WARMUP_END) * 100);
+  const totalSeconds = trackConfig.totalMinutes * 60;
+  const warmupEnd = trackConfig.warmupMinutes * 60;
+  const roleplayEnd =
+    (trackConfig.warmupMinutes + trackConfig.roleplayMinutes) * 60;
+
+  const warmupPct = Math.min(100, (elapsedSeconds / warmupEnd) * 100);
   const roleplayPct =
-    elapsedSeconds <= WARMUP_END
+    elapsedSeconds <= warmupEnd
       ? 0
       : Math.min(
           100,
-          ((elapsedSeconds - WARMUP_END) / (ROLEPLAY_END - WARMUP_END)) * 100
+          ((elapsedSeconds - warmupEnd) / (roleplayEnd - warmupEnd)) * 100
         );
   const diagnosePct =
-    elapsedSeconds <= ROLEPLAY_END
+    elapsedSeconds <= roleplayEnd
       ? 0
       : Math.min(
           100,
-          ((elapsedSeconds - ROLEPLAY_END) / (TOTAL_SECONDS - ROLEPLAY_END)) *
-            100
+          ((elapsedSeconds - roleplayEnd) / (totalSeconds - roleplayEnd)) * 100
         );
 
   const phaseLabel =
     phase === "WARMUP"
-      ? "阶段一 · 破冰热身"
+      ? `${trackConfig.label} · 破冰热身`
       : phase === "ROLEPLAY"
       ? `阶段二 · ${scenarioTitleZh}`
       : phase === "DIAGNOSE"
-      ? `阶段三 · 停顿诊断 (${diagnoseTurns}/2 轮后抽查)`
+      ? `阶段三 · ${trackConfig.phase3Label} (${diagnoseTurns}/2 轮后抽查)`
       : phase === "SPOT_CHECK"
       ? "阶段三 · 突击抽查 Spot-Check"
       : "阶段四 · 结束复盘";
@@ -122,9 +124,11 @@ export default function PhaseProgressBar({
         <div className="min-w-0 flex-1 text-center">
           <div className="inline-flex items-center gap-1.5">
             <span className="font-mono text-sm font-bold text-slate-900">
-              {formatClock(elapsedSeconds)}
+              {formatClock(elapsedSeconds, totalSeconds)}
             </span>
-            <span className="text-[11px] text-slate-400">/ 20:00</span>
+            <span className="text-[11px] text-slate-400">
+              / {String(trackConfig.totalMinutes).padStart(2, "0")}:00
+            </span>
           </div>
           <div className="mt-0.5 flex justify-center">
             <span
@@ -164,8 +168,13 @@ export default function PhaseProgressBar({
         </div>
       </div>
 
-      {/* 三段式黄金进度条 */}
-      <div className="mt-2.5 grid grid-cols-[3fr_12fr_5fr] gap-1.5">
+      {/* 动态三段式进度条 */}
+      <div
+        className="mt-2.5 grid gap-1.5"
+        style={{
+          gridTemplateColumns: `${trackConfig.warmupMinutes}fr ${trackConfig.roleplayMinutes}fr ${trackConfig.diagnoseMinutes}fr`,
+        }}
+      >
         <div>
           <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
             <div
@@ -178,7 +187,7 @@ export default function PhaseProgressBar({
               phase === "WARMUP" ? "text-amber-700" : "text-slate-400"
             }`}
           >
-            3m 热身
+            {trackConfig.warmupMinutes}m 热身
           </p>
         </div>
 
@@ -194,7 +203,7 @@ export default function PhaseProgressBar({
               phase === "ROLEPLAY" ? "text-indigo-700" : "text-slate-400"
             }`}
           >
-            12m 场景实战
+            {trackConfig.roleplayMinutes}m 场景互动
           </p>
         </div>
 
@@ -214,7 +223,7 @@ export default function PhaseProgressBar({
                 : "text-slate-400"
             }`}
           >
-            5m 复盘
+            {trackConfig.diagnoseMinutes}m {trackConfig.phase3Label}
           </p>
         </div>
       </div>

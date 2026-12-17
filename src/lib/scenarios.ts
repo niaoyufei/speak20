@@ -1,4 +1,5 @@
-import { Scenario } from "./types";
+import { AgeTrack, Scenario } from "./types";
+import { JUNIOR_SCENARIOS, PRESCHOOL_SCENARIOS, PRIMARY_SCENARIOS } from "./scenarios-k12";
 import { SCENARIO_VOCAB } from "./vocab-pools";
 
 interface RawScenario extends Omit<Scenario, "vocab"> {}
@@ -558,18 +559,37 @@ const RAW_SCENARIOS: RawScenario[] = [
 
 export const SCENARIOS: Scenario[] = RAW_SCENARIOS.map((item) => ({
   ...item,
+  track: "adult" as const,
   vocab: SCENARIO_VOCAB[item.id] ?? [],
 }));
 
-export function getScenarioById(id?: string | null): Scenario {
-  if (!id) return SCENARIOS[0];
-  return SCENARIOS.find((s) => s.id === id) ?? SCENARIOS[0];
+export const ALL_SCENARIOS: Scenario[] = [
+  ...PRESCHOOL_SCENARIOS,
+  ...PRIMARY_SCENARIOS,
+  ...JUNIOR_SCENARIOS,
+  ...SCENARIOS,
+];
+
+export function getScenariosByTrack(track: AgeTrack): Scenario[] {
+  if (track === "preschool") return PRESCHOOL_SCENARIOS;
+  if (track === "primary") return PRIMARY_SCENARIOS;
+  if (track === "junior") return JUNIOR_SCENARIOS;
+  return SCENARIOS;
 }
 
-export function getRandomScenario(excludeId?: string): Scenario {
+export function getScenarioById(id?: string | null, track?: AgeTrack): Scenario {
+  if (id) {
+    const found = ALL_SCENARIOS.find((s) => s.id === id);
+    if (found) return found;
+  }
+  return getScenariosByTrack(track ?? "adult")[0];
+}
+
+export function getRandomScenario(excludeId?: string, track: AgeTrack = "adult"): Scenario {
+  const trackPool = getScenariosByTrack(track);
   const pool = excludeId
-    ? SCENARIOS.filter((s) => s.id !== excludeId)
-    : SCENARIOS;
+    ? trackPool.filter((s) => s.id !== excludeId)
+    : trackPool;
   const idx = Math.floor(Math.random() * pool.length);
-  return pool[idx] ?? SCENARIOS[0];
+  return pool[idx] ?? trackPool[0];
 }

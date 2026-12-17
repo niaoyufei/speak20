@@ -7,6 +7,7 @@ import {
   BookOpen,
   ChevronRight,
   Clock,
+  GraduationCap,
   LogOut,
   Play,
   Sparkles,
@@ -16,16 +17,20 @@ import LibraryDrawer from "@/components/LibraryDrawer";
 import ScenarioPicker from "@/components/ScenarioPicker";
 import VocabDrawer from "@/components/VocabDrawer";
 import { fetchWithTimeout } from "@/lib/fetch-utils";
-import { SCENARIOS } from "@/lib/scenarios";
+import { getScenariosByTrack } from "@/lib/scenarios";
 import {
   clearAuthState,
   getAuthState,
   getLastWrapUp,
   getLibraryChunks,
+  getSavedTrack,
   incrementChunkMastered,
   removeLibraryChunk,
+  saveTrack,
 } from "@/lib/storage";
+import { getTrackConfig, TRACK_LIST } from "@/lib/tracks";
 import {
+  AgeTrack,
   LibraryChunk,
   ProficiencyLevel,
   Scenario,
@@ -47,7 +52,10 @@ export default function HomePage() {
   const router = useRouter();
   const [hydrated, setHydrated] = useState(false);
   const [verified, setVerified] = useState(false);
-  const [selectedScenario, setSelectedScenario] = useState<Scenario>(SCENARIOS[0]);
+  const [track, setTrack] = useState<AgeTrack>("adult");
+  const [selectedScenario, setSelectedScenario] = useState<Scenario>(
+    () => getScenariosByTrack("adult")[0]
+  );
   const [level, setLevel] = useState<ProficiencyLevel>("intermediate");
   const [lastWrapUp, setLastWrapUp] = useState<WrapUpResult | null>(null);
   const [library, setLibrary] = useState<LibraryChunk[]>([]);
@@ -55,50 +63,78 @@ export default function HomePage() {
   const [vocabOpen, setVocabOpen] = useState(false);
 
   const isMock = process.env.NEXT_PUBLIC_MOCK_MODE === "true";
+  const trackConfig = getTrackConfig(track);
 
   useEffect(() => {
     const auth = getAuthState();
     setVerified(Boolean(auth?.verified));
+    const savedTrack = getSavedTrack();
+    setTrack(savedTrack);
+    setSelectedScenario(getScenariosByTrack(savedTrack)[0]);
+    if (savedTrack === "preschool") {
+      setLevel("beginner");
+    }
     setLastWrapUp(getLastWrapUp());
     setLibrary(getLibraryChunks());
     setHydrated(true);
   }, []);
 
-  const speakPreview = useCallback(async (text: string) => {
-    if (!text.trim() || typeof window === "undefined") return;
-    const fallback = () => {
-      if (!("speechSynthesis" in window)) return;
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(text);
-      utter.lang = "en-US";
-      window.speechSynthesis.speak(utter);
-    };
-    try {
-      const res = await fetchWithTimeout(
-        "/api/tts",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, voice: "en-US-JennyNeural", rate: 1.0 }),
-        },
-        18000
-      );
-      if (res.ok && (res.headers.get("content-type") || "").includes("audio/mpeg")) {
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const audio = new Audio(url);
-        audio.onended = () => URL.revokeObjectURL(url);
-        await audio.play();
-        return;
-      }
-      fallback();
-    } catch {
-      fallback();
+  function handleSelectTrack(nextTrack: AgeTrack) {
+    setTrack(nextTrack);
+    saveTrack(nextTrack);
+    setSelectedScenario(getScenariosByTrack(nextTrack)[0]);
+    if (nextTrack === "preschool") {
+      setLevel("beginner");
     }
-  }, []);
+  }
+
+  const speakPreview = useCallback(
+    async (text: string) => {
+      if (!text.trim() || typeof window === "undefined") return;
+      const fallback = () => {
+        if (!("speechSynthesis" in window)) return;
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = "en-US";
+        utter.rate = trackConfig.defaultRate;
+        window.speechSynthesis.speak(utter);
+      };
+      try {
+        const res = await fetchWithTimeout(
+          "/api/tts",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              text,
+              voice: "en-US-JennyNeural",
+              rate: trackConfig.defaultRate,
+            }),
+          },
+          18000
+        );
+        if (
+          res.ok &&
+          (res.headers.get("content-type") || "").includes("audio/mpeg")
+        ) {
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const audio = new Audio(url);
+          audio.onended = () => URL.revokeObjectURL(url);
+          await audio.play();
+          return;
+        }
+        fallback();
+      } catch {
+        fallback();
+      }
+    },
+    [trackConfig.defaultRate]
+  );
 
   function startPractice(starter?: TomorrowStarter) {
     const params = new URLSearchParams();
+    params.set("track", track);
     params.set("scenario", selectedScenario.id);
     params.set("level", level);
     if (starter) {
@@ -130,29 +166,29 @@ export default function HomePage() {
   return (
     <main className="flex flex-1 flex-col px-4 pb-8 pt-4">
       {/* 顶部栏 */}
-      <header className="flex items-center justify-between">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-sm">
+      <header className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-sm">
             <Sparkles className="h-5 w-5" />
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
                 Speak20
               </h1>
               {isMock && (
-                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
                   演示模式
                 </span>
               )}
             </div>
             <p className="whitespace-nowrap text-[11px] text-slate-500">
-              每天 20 分钟 · AI 口语私教
+              全龄 AI 英语口语私教
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={() => {
@@ -173,34 +209,91 @@ export default function HomePage() {
             onClick={handleLogoutAuth}
             title="退出暗号验证"
             aria-label="退出暗号验证"
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-400 hover:text-slate-600 active:scale-95"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-400 hover:text-slate-600 active:scale-95"
           >
             <LogOut className="h-3.5 w-3.5" />
           </button>
         </div>
       </header>
 
-      {/* 核心主卡片：难度选择 + 开始今日 20 分钟练习 */}
-      <section className="mt-4 rounded-3xl bg-gradient-to-br from-indigo-600 via-indigo-600 to-violet-600 p-5 text-white shadow-md">
-        <div className="flex items-center justify-between text-xs text-indigo-100">
+      {/* 学段模式切换（4 大学段） */}
+      <section className="mt-4">
+        <div className="mb-2 flex items-center gap-1.5">
+          <GraduationCap className="h-4 w-4 text-indigo-600" />
+          <h2 className="text-xs font-bold text-slate-700">
+            选择学习阶段（自动切换专属场景与节奏）
+          </h2>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          {TRACK_LIST.map((item) => {
+            const active = track === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleSelectTrack(item.id)}
+                className={`rounded-2xl border p-2.5 text-left transition active:scale-[0.98] ${
+                  active
+                    ? "border-indigo-500 bg-indigo-50/70 shadow-xs"
+                    : "border-slate-200/80 bg-white hover:border-slate-300"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span
+                    className={`text-xs font-bold ${
+                      active ? "text-indigo-800" : "text-slate-900"
+                    }`}
+                  >
+                    {item.label}
+                  </span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                      active ? item.badgeClass : "bg-slate-100 text-slate-500"
+                    }`}
+                  >
+                    {item.ageRange}
+                  </span>
+                </div>
+                <p className="mt-1 text-[10px] text-slate-500">
+                  {item.totalMinutes} 分钟 ·{" "}
+                  {getScenariosByTrack(item.id).length} 个专属场景
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 核心主卡片：难度选择 + 开始今日练习 */}
+      <section
+        className={`mt-3.5 rounded-3xl bg-gradient-to-br ${trackConfig.accentColor} p-5 text-white shadow-md`}
+      >
+        <div className="flex items-center justify-between text-xs text-white/90">
           <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 font-medium">
             <Clock className="h-3.5 w-3.5" />
-            3m 热身 · 12m 场景 · 5m 复盘
+            {trackConfig.warmupMinutes}m 热身 · {trackConfig.roleplayMinutes}m
+            场景 · {trackConfig.diagnoseMinutes}m {trackConfig.phase3Label}
           </span>
         </div>
 
-        <h2 className="mt-3 text-xl font-bold leading-snug">
-          今天想先开口聊 20 分钟吗？
+        <h2 className="mt-3 text-lg font-bold leading-snug">
+          {track === "preschool"
+            ? "宝贝，今天一起玩 10 分钟英语吧！"
+            : track === "primary"
+            ? "每天 15 分钟，轻松开口说完整英文！"
+            : track === "junior"
+            ? "中考口语高频实战，每天练出高分感！"
+            : "今天想先开口聊 20 分钟吗？"}
         </h2>
-        <p className="mt-1 text-xs leading-relaxed text-indigo-100/95">
-          当前实战场景：
+        <p className="mt-1 text-xs leading-relaxed text-white/90">
+          当前已选场景：
           <strong className="text-white">
             {selectedScenario.number}. {selectedScenario.titleZh}
           </strong>
         </p>
 
         {/* 难度程度选择：新手 / 进阶 / 老手 */}
-        <div className="mt-3.5 grid grid-cols-3 gap-1.5 rounded-2xl bg-black/15 p-1">
+        <div className="mt-3 grid grid-cols-3 gap-1.5 rounded-2xl bg-black/15 p-1">
           {LEVEL_OPTIONS.map((opt) => {
             const active = level === opt.id;
             return (
@@ -208,16 +301,16 @@ export default function HomePage() {
                 key={opt.id}
                 type="button"
                 onClick={() => setLevel(opt.id)}
-                className={`rounded-xl px-2 py-2 text-center transition ${
+                className={`rounded-xl px-2 py-1.5 text-center transition ${
                   active
-                    ? "bg-white text-indigo-700 shadow-xs"
-                    : "text-indigo-100 hover:bg-white/10"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-white/90 hover:bg-white/10"
                 }`}
               >
                 <p className="text-xs font-bold">{opt.label}</p>
                 <p
                   className={`mt-0.5 text-[10px] ${
-                    active ? "text-indigo-500" : "text-indigo-200/85"
+                    active ? "text-slate-500" : "text-white/75"
                   }`}
                 >
                   {opt.desc}
@@ -231,7 +324,7 @@ export default function HomePage() {
           <button
             type="button"
             onClick={() => startPractice()}
-            className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-white py-3.5 text-sm font-bold text-indigo-700 shadow-sm transition active:scale-[0.99] hover:bg-indigo-50"
+            className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-white py-3.5 text-sm font-bold text-slate-900 shadow-sm transition active:scale-[0.99] hover:bg-slate-50"
           >
             <Play className="h-4 w-4 fill-current" />
             开始今日练习
@@ -294,9 +387,10 @@ export default function HomePage() {
         )}
       </section>
 
-      {/* 15 个高频实战场景池 */}
+      {/* 分龄专属高频实战场景池 */}
       <div className="mt-6">
         <ScenarioPicker
+          track={track}
           selectedId={selectedScenario.id}
           onSelect={(scenario) => setSelectedScenario(scenario)}
         />

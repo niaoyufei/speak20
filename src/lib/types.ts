@@ -5,12 +5,29 @@ export type SessionPhase =
   | "SPOT_CHECK"
   | "WRAP_UP";
 
+export type AgeTrack = "preschool" | "primary" | "junior" | "adult";
+
 export type ProficiencyLevel = "beginner" | "intermediate" | "advanced";
 
 export type VoiceOptionId =
   | "en-US-JennyNeural"
   | "en-US-GuyNeural"
   | "en-GB-SoniaNeural";
+
+export interface TrackConfig {
+  id: AgeTrack;
+  label: string;
+  ageRange: string;
+  tagline: string;
+  totalMinutes: number;
+  warmupMinutes: number;
+  roleplayMinutes: number;
+  diagnoseMinutes: number;
+  defaultRate: number;
+  accentColor: string;
+  badgeClass: string;
+  phase3Label: string;
+}
 
 export interface VocabItem {
   term: string;
@@ -27,11 +44,12 @@ export interface HighlightPhrase {
 
 export interface Scenario {
   id: string;
+  track?: AgeTrack;
   number: number;
   titleZh: string;
   titleEn: string;
   descriptionZh: string;
-  category: "生活" | "出行" | "职场" | "社交";
+  category: string;
   openingLineEn: string;
   openingLineZh: string;
   mockHints: string[];
@@ -95,6 +113,7 @@ export interface ChatRequestPayload {
   messages: Array<{ role: "user" | "assistant"; content: string }>;
   phase: SessionPhase;
   scenarioId?: string;
+  track?: AgeTrack;
   level?: ProficiencyLevel;
   yesterdayChunks?: ChunkItem[];
   mode?: "chat" | "hint";

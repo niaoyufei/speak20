@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { generateMockChatResponse } from "@/lib/mock-engine";
 import { getScenarioById } from "@/lib/scenarios";
 import {
+  AgeTrack,
   ChatRequestPayload,
   ChatResponsePayload,
   ProficiencyLevel,
@@ -9,6 +10,19 @@ import {
 } from "@/lib/types";
 
 export const runtime = "nodejs";
+
+function trackInstruction(track: AgeTrack): string {
+  if (track === "preschool") {
+    return "AGE TRACK: PRESCHOOL (ages 3-6). Speak like a joyful, animated kindergarten teacher! Use ONLY 1 super-short, super-simple sentence (5-8 words max) + 1 tiny fun question, playful praise (e.g. 'Yay!', 'Good job!'), and concrete everyday words. During DIAGNOSE, do NOT lecture grammar—gently repeat their idea in a cute complete sentence they can echo.";
+  }
+  if (track === "primary") {
+    return "AGE TRACK: PRIMARY SCHOOL (grades 1-6). Align with China Primary English curriculum topics. Use clear, warm, encouraging sentences (A1-A2), gently guide the child to speak in full sentences instead of single words. During DIAGNOSE, focus gently on verb tense, plurals, and simple natural sentence patterns.";
+  }
+  if (track === "junior") {
+    return "AGE TRACK: JUNIOR HIGH / ZHONGKAO ORAL EXAM (grades 7-9). Focus on Zhongkao speaking exam topics (situational Q&A and topic speaking). Encourage structured, clear answers with linking words (First, Besides, In my opinion) and high-scoring idiomatic expressions. During DIAGNOSE, upgrade simple Chinese-English sentences into high-scoring Zhongkao oral expressions.";
+  }
+  return "AGE TRACK: ADULT REAL-LIFE & WORKPLACE. Speak like a friendly, natural native-speaking coach.";
+}
 
 function levelInstruction(level: ProficiencyLevel): string {
   if (level === "beginner") {
@@ -21,7 +35,8 @@ function levelInstruction(level: ProficiencyLevel): string {
 }
 
 function buildSystemPrompt(payload: ChatRequestPayload): string {
-  const scenario = getScenarioById(payload.scenarioId);
+  const track: AgeTrack = payload.track || "adult";
+  const scenario = getScenarioById(payload.scenarioId, track);
   const level = payload.level || "intermediate";
   const yesterdayList =
     payload.yesterdayChunks && payload.yesterdayChunks.length > 0
@@ -34,28 +49,30 @@ function buildSystemPrompt(payload: ChatRequestPayload): string {
     return `You are Speak20, a supportive spoken English coach.
 The learner is momentarily stuck and clicked "1-word rescue hint".
 Current phase: ${payload.phase}. Scenario: ${scenario.titleEn} (${scenario.titleZh}).
+${trackInstruction(track)}
 ${levelInstruction(level)}
 Return ONLY a JSON object with a single key "hintWord" containing 1 helpful English keyword or 2-word collocation that nudges them forward WITHOUT finishing their sentence.
 Example: {"hintWord": "light ice"}`;
   }
 
   if (payload.phase === "WRAP_UP") {
-    return `You are Speak20, an expert spoken English coach finishing a 20-minute session.
+    return `You are Speak20, an expert spoken English coach finishing a session.
 Scenario practiced: ${scenario.titleEn} (${scenario.titleZh}).
+${trackInstruction(track)}
 ${levelInstruction(level)}
 Analyze the entire conversation and return STRICT JSON matching this exact schema (no extra keys, no markdown):
 {
   "rewrites": [
     {
       "userSaid": "an unnatural or simple sentence the user actually said (or likely tried to say)",
-      "nativeWay": "a natural native English upgrade",
+      "nativeWay": "an age-appropriate natural English upgrade",
       "keyPhrase": "the 2-4 word core phrase inside nativeWay to highlight",
-      "tipZh": "1 concise Chinese coaching tip"
+      "tipZh": "1 concise Chinese coaching tip suited for this age group"
     }
   ],
   "chunks": [
     {
-      "phrase": "reusable high-frequency native chunk",
+      "phrase": "reusable high-frequency native chunk suited for this age group",
       "meaningZh": "Chinese meaning",
       "example": "short natural English example sentence"
     }
@@ -71,13 +88,14 @@ Provide exactly 3 items in "rewrites", 3 items in "chunks", and 3 items in "tomo
   }
 
   const baseRules = `You are Speak20, a warm, patient spoken English coach.
+${trackInstruction(track)}
 STRICT RULES:
-1. Keep "reply" to 2-3 short, natural English sentences MAX, and ask ONLY ONE question per turn.
+1. Keep "reply" concise (${track === "preschool" ? "1-2 ultra-short sentences MAX" : "2-3 short, natural English sentences MAX"}), and ask ONLY ONE question per turn.
 2. NEVER lecture or interrupt with grammar corrections during Warmup or Roleplay.
 3. ${levelInstruction(level)}
 4. Always return STRICT JSON with this shape:
 {
-  "reply": "2-3 short English sentences with at most 1 question",
+  "reply": "short English reply with at most 1 question",
   "translationZh": "natural, concise Chinese translation of reply",
   "highlights": [
     { "phrase": "exact useful phrase from reply", "meaningZh": "concise Chinese meaning" }

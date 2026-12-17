@@ -1,10 +1,11 @@
-import { AuthState, ChunkItem, LibraryChunk, WrapUpResult } from "./types";
+import { AgeTrack, AuthState, ChunkItem, LibraryChunk, WrapUpResult } from "./types";
 
-// 严格遵守 GEMINI.md 规定的 3 个固定 localStorage 键名
+// 严格遵守 GEMINI.md 规定的 3 个固定 localStorage 键名，额外增加学段偏好键
 export const STORAGE_KEYS = {
   AUTH: "speak20_auth",
   LIBRARY: "speak20_library",
   LAST_WRAPUP: "speak20_last_wrapup",
+  TRACK: "speak20_track",
 } as const;
 
 function isBrowser(): boolean {
@@ -139,6 +140,33 @@ export function saveLastWrapUp(result: WrapUpResult): void {
   if (!isBrowser()) return;
   try {
     window.localStorage.setItem(STORAGE_KEYS.LAST_WRAPUP, JSON.stringify(result));
+  } catch {
+    // ignore
+  }
+}
+
+export function getSavedTrack(): AgeTrack {
+  if (!isBrowser()) return "adult";
+  try {
+    const val = window.localStorage.getItem(STORAGE_KEYS.TRACK);
+    if (
+      val === "preschool" ||
+      val === "primary" ||
+      val === "junior" ||
+      val === "adult"
+    ) {
+      return val;
+    }
+    return "adult";
+  } catch {
+    return "adult";
+  }
+}
+
+export function saveTrack(track: AgeTrack): void {
+  if (!isBrowser()) return;
+  try {
+    window.localStorage.setItem(STORAGE_KEYS.TRACK, track);
   } catch {
     // ignore
   }

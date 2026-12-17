@@ -23,7 +23,9 @@ import {
   saveChunksToLibrary,
   saveLastWrapUp,
 } from "@/lib/storage";
+import { getTrackConfig } from "@/lib/tracks";
 import {
+  AgeTrack,
   ChatMessage,
   ChatResponsePayload,
   ChunkItem,
@@ -33,10 +35,6 @@ import {
   VoiceOptionId,
   WrapUpResult,
 } from "@/lib/types";
-
-const WARMUP_END_SECONDS = 3 * 60;
-const ROLEPLAY_END_SECONDS = 15 * 60;
-const SESSION_TOTAL_SECONDS = 20 * 60;
 
 function renderHighlightedContent(
   text: string,
@@ -97,7 +95,10 @@ function renderHighlightedContent(
 function PracticeSessionInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const scenarioId = searchParams.get("scenario") || "cafe-restaurant";
+  const trackParam = searchParams.get("track");
+  const trackConfig = getTrackConfig(trackParam);
+  const track: AgeTrack = trackConfig.id;
+  const scenarioId = searchParams.get("scenario");
   const levelParam = searchParams.get("level") as ProficiencyLevel | null;
   const level: ProficiencyLevel =
     levelParam === "beginner" ||
@@ -107,7 +108,12 @@ function PracticeSessionInner() {
       : "intermediate";
   const starterQuestion = searchParams.get("starterQuestion");
   const starterTopic = searchParams.get("starterTopic");
-  const scenario = getScenarioById(scenarioId);
+  const scenario = getScenarioById(scenarioId, track);
+
+  const warmupEndSeconds = trackConfig.warmupMinutes * 60;
+  const roleplayEndSeconds =
+    (trackConfig.warmupMinutes + trackConfig.roleplayMinutes) * 60;
+  const sessionTotalSeconds = trackConfig.totalMinutes * 60;
 
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [phase, setPhase] = useState<SessionPhase>("WARMUP");
@@ -128,9 +134,9 @@ function PracticeSessionInner() {
   >({});
   const [savedPhrases, setSavedPhrases] = useState<Set<string>>(new Set());
 
-  // 音色、语速与场景词袋抽屉
+  // 音色、语速与场景词袋抽屉（幼儿/小学默认 0.85x 慢速）
   const [voice, setVoice] = useState<VoiceOptionId>("en-US-JennyNeural");
-  const [speechRate, setSpeechRate] = useState<number>(1.0);
+  const [speechRate, setSpeechRate] = useState<number>(trackConfig.defaultRate);
   const [vocabOpen, setVocabOpen] = useState(false);
 
   const [diagnoseUserTurns, setDiagnoseUserTurns] = useState(0);
@@ -211,12 +217,31 @@ function PracticeSessionInner() {
       setYesterdayChunks(last.chunks);
     }
 
-    const openingText = starterQuestion
-      ? starterQuestion
-      : "Hey! Ready for our 20-minute chat? Tell me one small thing that happened to you today.";
+    const defaultOpening =
+      track === "preschool"
+        ? {
+            en: "Hi little friend! Ready to play? Are you happy today?",
+            zh: "嗨小朋友！准备好一起玩英语了吗？你今天开心吗？",
+          }
+        : track === "primary"
+        ? {
+            en: "Hi there! Ready for our fun English chat? What made you smile today?",
+            zh: "嗨！准备好开始有趣的英语聊天了吗？今天有什么让你开心的事呀？",
+          }
+        : track === "junior"
+        ? {
+            en: "Hey! Let's warm up for our oral practice. Tell me one interesting thing from school or life today!",
+            zh: "嗨！我们先热个身。跟我聊聊今天学校或生活里发生的一件有趣小事吧！",
+          }
+        : {
+            en: "Hey! Ready for our 20-minute chat? Tell me one small thing that happened to you today.",
+            zh: "嗨！准备好开始今天 20 分钟的英语聊天了吗？随便跟我聊聊今天发生的一件小事吧。",
+          };
+
+    const openingText = starterQuestion ? starterQuestion : defaultOpening.en;
     const openingZh = starterQuestion
       ? "（昨日延续话题开场，点击上方或尝试直接用英文回答吧）"
-      : "嗨！准备好开始今天 20 分钟的英语聊天了吗？随便跟我聊聊今天发生的一件小事吧。";
+      : defaultOpening.zh;
 
     const initMsg: ChatMessage = {
       id: `init-${Date.now()}`,
@@ -227,7 +252,7 @@ function PracticeSessionInner() {
       timestamp: Date.now(),
     };
     setMessages([initMsg]);
-  }, [router, starterQuestion]);
+  }, [router, starterQuestion, track]);
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -267,6 +292,7 @@ function PracticeSessionInner() {
               messages: compactHistory,
               phase: nextPhase,
               scenarioId: scenario.id,
+              track,
               level,
               yesterdayChunks,
               mode: "chat",
@@ -394,32 +420,32 @@ function PracticeSessionInner() {
     ]
   );
 
-  // 20 分钟倒计时自动接管状态机
+  // 动态倒计时自动接管状态机
   useEffect(() => {
     if (phase === "WRAP_UP") return;
 
     const timer = setInterval(() => {
       setElapsedSeconds((prev) => {
         const next = prev + 1;
-        if (next === WARMUP_END_SECONDS && !phaseTriggeredRef.current.has("ROLEPLAY")) {
+        if (next === warmupEndSeconds && !phaseTriggeredRef.current.has("ROLEPLAY")) {
           queueMicrotask(() => enterPhase("ROLEPLAY"));
         } else if (
-          next === ROLEPLAY_END_SECONDS &&
+          next === roleplayEndSeconds &&
           !phaseTriggeredRef.current.has("DIAGNOSE")
         ) {
           queueMicrotask(() => enterPhase("DIAGNOSE"));
         } else if (
-          next >= SESSION_TOTAL_SECONDS &&
+          next >= sessionTotalSeconds &&
           !phaseTriggeredRef.current.has("WRAP_UP")
         ) {
           queueMicrotask(() => enterPhase("WRAP_UP"));
         }
-        return Math.min(SESSION_TOTAL_SECONDS, next);
+        return Math.min(sessionTotalSeconds, next);
       });
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [enterPhase, phase]);
+  }, [enterPhase, phase, roleplayEndSeconds, sessionTotalSeconds, warmupEndSeconds]);
 
   async function handleUserUtterance(text: string) {
     const clean = text.trim();
@@ -533,6 +559,7 @@ function PracticeSessionInner() {
           messages: compactHistory,
           phase,
           scenarioId: scenario.id,
+          track,
           level,
           mode: "hint",
         }),
@@ -553,13 +580,13 @@ function PracticeSessionInner() {
 
   function handleFastForward() {
     if (phase === "WARMUP") {
-      enterPhase("ROLEPLAY", WARMUP_END_SECONDS);
+      enterPhase("ROLEPLAY", warmupEndSeconds);
     } else if (phase === "ROLEPLAY") {
-      enterPhase("DIAGNOSE", ROLEPLAY_END_SECONDS);
+      enterPhase("DIAGNOSE", roleplayEndSeconds);
     } else if (phase === "DIAGNOSE") {
-      enterPhase("SPOT_CHECK", ROLEPLAY_END_SECONDS + 180);
+      enterPhase("SPOT_CHECK", Math.min(sessionTotalSeconds - 30, roleplayEndSeconds + 60));
     } else if (phase === "SPOT_CHECK") {
-      enterPhase("WRAP_UP", SESSION_TOTAL_SECONDS);
+      enterPhase("WRAP_UP", sessionTotalSeconds);
     }
   }
 
@@ -591,6 +618,7 @@ function PracticeSessionInner() {
       <PhaseProgressBar
         elapsedSeconds={elapsedSeconds}
         phase={phase}
+        trackConfig={trackConfig}
         scenarioTitleZh={scenario.titleZh}
         diagnoseTurns={diagnoseUserTurns}
         showAllTranslations={showAllTranslations}
@@ -598,12 +626,12 @@ function PracticeSessionInner() {
         speechRate={speechRate}
         onBack={() => router.push("/")}
         onFastForward={handleFastForward}
-        onJumpDiagnose={() => enterPhase("DIAGNOSE", ROLEPLAY_END_SECONDS)}
+        onJumpDiagnose={() => enterPhase("DIAGNOSE", roleplayEndSeconds)}
         onWrapUpNow={() => {
           if (wrapUpResult) {
             setWrapUpOpen(true);
           } else {
-            enterPhase("WRAP_UP", SESSION_TOTAL_SECONDS);
+            enterPhase("WRAP_UP", sessionTotalSeconds);
           }
         }}
         onOpenVocab={() => setVocabOpen(true)}

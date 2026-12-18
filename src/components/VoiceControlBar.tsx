@@ -70,21 +70,50 @@ export default function VoiceControlBar({
 
   useEffect(() => {
     return () => {
-      cleanupStream();
+      stopTimer();
+      releaseStream();
     };
   }, []);
 
-  function cleanupStream() {
+  function stopTimer() {
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
     }
+  }
+
+  function pauseStreamTracks() {
+    if (streamRef.current) {
+      streamRef.current.getAudioTracks().forEach((t) => {
+        t.enabled = false;
+      });
+    }
+    mediaRecorderRef.current = null;
+    mockRecordingRef.current = false;
+  }
+
+  function releaseStream() {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
     mediaRecorderRef.current = null;
     mockRecordingRef.current = false;
+  }
+
+  async function ensureMicStream(): Promise<MediaStream> {
+    if (
+      streamRef.current &&
+      streamRef.current.getAudioTracks().some((t) => t.readyState === "live")
+    ) {
+      streamRef.current.getAudioTracks().forEach((t) => {
+        t.enabled = true;
+      });
+      return streamRef.current;
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    streamRef.current = stream;
+    return stream;
   }
 
   async function startRecording() {
@@ -94,7 +123,7 @@ export default function VoiceControlBar({
     setMicNotice(null);
     setRecordSeconds(0);
 
-    // 优先使用真实 MediaRecorder（兼容 Android audio/webm 与 Safari audio/mp4）
+    // 优先使用真实 MediaRecorder（复用同一 MediaStream，整场练习只授权一次麦克风）
     try {
       if (
         typeof navigator !== "undefined" &&
@@ -102,14 +131,11 @@ export default function VoiceControlBar({
         typeof navigator.mediaDevices.getUserMedia === "function" &&
         typeof MediaRecorder !== "undefined"
       ) {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
-        });
+        const stream = await ensureMicStream();
         const mimeType = getSupportedMimeType();
         const recorder = new MediaRecorder(stream, { mimeType });
 
         chunksRef.current = [];
-        streamRef.current = stream;
         mediaRecorderRef.current = recorder;
 
         recorder.ondataavailable = (event) => {
@@ -121,7 +147,8 @@ export default function VoiceControlBar({
         recorder.onstop = () => {
           const finalMime = recorder.mimeType || mimeType;
           const audioBlob = new Blob(chunksRef.current, { type: finalMime });
-          cleanupStream();
+          stopTimer();
+          pauseStreamTracks();
           if (audioBlob.size > 0) {
             onSendAudio(audioBlob, finalMime);
           } else if (isMock) {
@@ -161,7 +188,8 @@ export default function VoiceControlBar({
     setIsRecording(false);
 
     if (mockRecordingRef.current) {
-      cleanupStream();
+      stopTimer();
+      pauseStreamTracks();
       setMicNotice(null);
       onSendAudio(new Blob(["mock-audio"], { type: "audio/webm" }), "audio/webm");
       return;
@@ -173,7 +201,8 @@ export default function VoiceControlBar({
     ) {
       mediaRecorderRef.current.stop();
     } else {
-      cleanupStream();
+      stopTimer();
+      pauseStreamTracks();
     }
   }
 
@@ -187,7 +216,8 @@ export default function VoiceControlBar({
         mediaRecorderRef.current.stop();
       }
     }
-    cleanupStream();
+    stopTimer();
+    pauseStreamTracks();
   }
 
   function handleToggleRecord() {

@@ -18,6 +18,8 @@ interface VoiceControlBarProps {
   hintLoading: boolean;
   onRequestHint: () => void;
   onClearHint: () => void;
+  onUnlockAudio: () => void;
+  onStopAudio: () => void;
   onSendAudio: (blob: Blob, mimeType: string) => void;
   onSendText: (text: string) => void;
 }
@@ -47,6 +49,8 @@ export default function VoiceControlBar({
   hintLoading,
   onRequestHint,
   onClearHint,
+  onUnlockAudio,
+  onStopAudio,
   onSendAudio,
   onSendText,
 }: VoiceControlBarProps) {
@@ -85,6 +89,8 @@ export default function VoiceControlBar({
 
   async function startRecording() {
     if (disabled || isProcessing || isRecording) return;
+    // 用户开始说话时，立刻停止任何正在播放的 AI 语音，绝不和用户抢麦
+    onStopAudio();
     setMicNotice(null);
     setRecordSeconds(0);
 
@@ -150,6 +156,8 @@ export default function VoiceControlBar({
 
   function stopAndSendRecording() {
     if (!isRecording) return;
+    // 在用户点击“发送”的同步手势内解锁手机浏览器音频通道，确保 AI 回复到达后可直接自动播放
+    onUnlockAudio();
     setIsRecording(false);
 
     if (mockRecordingRef.current) {
@@ -193,6 +201,7 @@ export default function VoiceControlBar({
   function handleSubmitText() {
     const trimmed = textValue.trim();
     if (!trimmed || disabled || isProcessing) return;
+    onUnlockAudio();
     setTextValue("");
     onSendText(trimmed);
   }

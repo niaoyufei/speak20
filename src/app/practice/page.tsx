@@ -145,12 +145,61 @@ function PracticeSessionInner() {
   const [wrapUpOpen, setWrapUpOpen] = useState(false);
 
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
-  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const sharedAudioRef = useRef<HTMLAudioElement | null>(null);
   const ttsBlobCacheRef = useRef<Map<string, string>>(new Map());
+  const isRecordingRef = useRef(false);
   const phaseTriggeredRef = useRef<Set<SessionPhase>>(new Set(["WARMUP"]));
   const userTurnCountRef = useRef(0);
   const messagesRef = useRef<ChatMessage[]>([]);
   messagesRef.current = messages;
+
+  // 极短静音 WAV，用于在用户点击发送/按钮的同步手势里解锁 iOS Safari 音频自动播放
+  const SILENT_WAV =
+    "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+
+  const ensureAudioElement = useCallback(() => {
+    if (typeof window === "undefined") return null;
+    if (!sharedAudioRef.current) {
+      const audio = new Audio();
+      audio.setAttribute("playsinline", "true");
+      sharedAudioRef.current = audio;
+    }
+    return sharedAudioRef.current;
+  }, []);
+
+  const stopAllAudio = useCallback(() => {
+    isRecordingRef.current = true;
+    if (sharedAudioRef.current) {
+      sharedAudioRef.current.pause();
+      sharedAudioRef.current.currentTime = 0;
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+  }, []);
+
+  const unlockAudioForMobile = useCallback(() => {
+    isRecordingRef.current = false;
+    const audio = ensureAudioElement();
+    if (!audio) return;
+    try {
+      audio.src = SILENT_WAV;
+      audio.muted = true;
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.then === "function") {
+        playPromise
+          .then(() => {
+            audio.pause();
+            audio.muted = false;
+          })
+          .catch(() => {
+            audio.muted = false;
+          });
+      }
+    } catch {
+      audio.muted = false;
+    }
+  }, [ensureAudioElement]);
 
   const fetchTtsUrl = useCallback(
     async (text: string): Promise<string | null> => {
@@ -185,17 +234,24 @@ function PracticeSessionInner() {
     [speechRate, voice]
   );
 
-  // 朗读英文：优先命中本地音频缓存，其次调用 /api/tts（msedge-tts），超时或失败自动降级 window.speechSynthesis
+  // 朗读英文：复用已解锁的同一 audio 实例直接播放（彻底解决 iOS Safari 延迟/拦截问题）
   const speakEnglish = useCallback(
-    async (text: string) => {
+    async (text: string, isUserClick = false) => {
       if (!text.trim() || typeof window === "undefined") return;
+      if (isUserClick) {
+        isRecordingRef.current = false;
+      }
 
-      if (activeAudioRef.current) {
-        activeAudioRef.current.pause();
-        activeAudioRef.current = null;
+      const audio = ensureAudioElement();
+      if (audio) {
+        audio.pause();
+      }
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
       }
 
       const fallbackSpeak = () => {
+        if (isRecordingRef.current) return;
         if (!("speechSynthesis" in window)) return;
         window.speechSynthesis.cancel();
         const utter = new SpeechSynthesisUtterance(text);
@@ -204,25 +260,29 @@ function PracticeSessionInner() {
         window.speechSynthesis.speak(utter);
       };
 
-      try {
-        const url = await fetchTtsUrl(text);
-        if (url) {
-          const audio = new Audio(url);
-          activeAudioRef.current = audio;
-          audio.onended = () => {
-            if (activeAudioRef.current === audio) {
-              activeAudioRef.current = null;
-            }
-          };
+      const url = await fetchTtsUrl(text);
+      // 如果在拉取音频期间用户已经开始录音了，不要抢话播放
+      if (isRecordingRef.current) return;
+
+      if (url && audio) {
+        try {
+          audio.muted = false;
+          audio.src = url;
+          audio.currentTime = 0;
           await audio.play();
           return;
+        } catch {
+          // 仅当浏览器策略阻止自动播放时静默跳过，不再触发 speechSynthesis 排队导致下次点击突然出声
+          return;
         }
-        fallbackSpeak();
-      } catch {
+      }
+
+      // 仅当 /api/tts 真实失败且是用户主动点击或未录音时降级系统朗读
+      if (isUserClick) {
         fallbackSpeak();
       }
     },
-    [fetchTtsUrl, speechRate, voice]
+    [ensureAudioElement, fetchTtsUrl, speechRate, voice]
   );
 
   // 初始化检查暗号 + 读取昨日词块 + 开场破冰问题
@@ -283,8 +343,11 @@ function PracticeSessionInner() {
 
   useEffect(() => {
     return () => {
-      if (activeAudioRef.current) {
-        activeAudioRef.current.pause();
+      if (sharedAudioRef.current) {
+        sharedAudioRef.current.pause();
+      }
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
       }
     };
   }, []);
@@ -727,7 +790,7 @@ function PracticeSessionInner() {
               {msg.diagnosticRewrites && msg.diagnosticRewrites.length > 0 && (
                 <DiagnosticCard
                   rewrites={msg.diagnosticRewrites}
-                  onSpeak={(text) => void speakEnglish(text)}
+                  onSpeak={(text) => void speakEnglish(text, true)}
                 />
               )}
 
@@ -820,7 +883,7 @@ function PracticeSessionInner() {
 
                     <button
                       type="button"
-                      onClick={() => void speakEnglish(msg.content)}
+                      onClick={() => void speakEnglish(msg.content, true)}
                       className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-600 active:scale-95 hover:bg-indigo-50 hover:text-indigo-700"
                     >
                       <Volume2 className="h-3 w-3" />
@@ -853,6 +916,8 @@ function PracticeSessionInner() {
         hintLoading={hintLoading}
         onRequestHint={() => void handleRequestHint()}
         onClearHint={() => setHintWord(null)}
+        onUnlockAudio={unlockAudioForMobile}
+        onStopAudio={stopAllAudio}
         onSendAudio={(blob, mime) => void handleSendAudio(blob, mime)}
         onSendText={(text) => void handleUserUtterance(text)}
       />
@@ -863,7 +928,7 @@ function PracticeSessionInner() {
         scenario={scenario}
         defaultLevel={level}
         onClose={() => setVocabOpen(false)}
-        onSpeak={(text) => void speakEnglish(text)}
+        onSpeak={(text) => void speakEnglish(text, true)}
       />
 
       {/* 阶段四：Wrap Up 复盘弹窗 */}

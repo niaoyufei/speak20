@@ -118,7 +118,10 @@ function PracticeSessionInner() {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [phase, setPhase] = useState<SessionPhase>("WARMUP");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [isProcessing, setIsProcessing] = useState(false);
+  const [processingStage, setProcessingStage] = useState<
+    "idle" | "transcribing" | "thinking"
+  >("idle");
+  const isProcessing = processingStage !== "idle";
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const [hintWord, setHintWord] = useState<string | null>(null);
@@ -359,7 +362,7 @@ function PracticeSessionInner() {
       history: ChatMessage[],
       nextDiagnoseTurn: number
     ) => {
-      setIsProcessing(true);
+      setProcessingStage("thinking");
       setErrorBanner(null);
       try {
         const compactHistory = history
@@ -423,7 +426,7 @@ function PracticeSessionInner() {
         );
         return false;
       } finally {
-        setIsProcessing(false);
+        setProcessingStage("idle");
       }
     },
     [level, scenario.id, speakEnglish, yesterdayChunks]
@@ -533,22 +536,31 @@ function PracticeSessionInner() {
     return () => clearInterval(timer);
   }, [enterPhase, phase, roleplayEndSeconds, sessionTotalSeconds, warmupEndSeconds]);
 
-  async function handleUserUtterance(text: string) {
+  async function handleUserUtterance(text: string, existingPlaceholderId?: string) {
     const clean = text.trim();
-    if (!clean || isProcessing) return;
+    if (!clean) return;
 
     setHintWord(null);
     userTurnCountRef.current += 1;
 
     const userMsg: ChatMessage = {
-      id: `user-${Date.now()}`,
+      id: existingPlaceholderId || `user-${Date.now()}`,
       role: "user",
       content: clean,
       phase,
       timestamp: Date.now(),
     };
-    const nextHistory = [...messagesRef.current, userMsg];
+
+    const nextHistory = existingPlaceholderId
+      ? messagesRef.current.map((m) =>
+          m.id === existingPlaceholderId ? userMsg : m
+        )
+      : [...messagesRef.current, userMsg];
+
+    messagesRef.current = nextHistory;
     setMessages(nextHistory);
+    // 让浏览器立刻把你刚识别出的英文气泡渲染出来，再开始显示“AI 正在思考”
+    await new Promise((resolve) => requestAnimationFrame(resolve));
 
     if (phase === "DIAGNOSE") {
       const nextDiagnoseTurns = diagnoseUserTurns + 1;
@@ -596,8 +608,20 @@ function PracticeSessionInner() {
   }
 
   async function handleSendAudio(blob: Blob, mimeType: string) {
-    setIsProcessing(true);
+    const placeholderId = `user-stt-${Date.now()}`;
+    const placeholderMsg: ChatMessage = {
+      id: placeholderId,
+      role: "user",
+      content: "🎙️ 正在识别你说的英文...",
+      phase,
+      timestamp: Date.now(),
+    };
+    const withPlaceholder = [...messagesRef.current, placeholderMsg];
+    messagesRef.current = withPlaceholder;
+    setMessages(withPlaceholder);
+    setProcessingStage("transcribing");
     setErrorBanner(null);
+
     try {
       const formData = new FormData();
       const ext = mimeType.includes("mp4") ? "m4a" : "webm";
@@ -620,10 +644,13 @@ function PracticeSessionInner() {
         throw new Error(data.error || "语音转文字失败，请重试。");
       }
 
-      setIsProcessing(false);
-      await handleUserUtterance(data.text);
+      // 识别完成，立刻把占位气泡替换为你说的真实英文，再发给 AI 思考
+      await handleUserUtterance(data.text, placeholderId);
     } catch (err) {
-      setIsProcessing(false);
+      const cleaned = messagesRef.current.filter((m) => m.id !== placeholderId);
+      messagesRef.current = cleaned;
+      setMessages(cleaned);
+      setProcessingStage("idle");
       setErrorBanner(
         err instanceof Error ? err.message : "语音识别失败，请重试。"
       );
@@ -896,7 +923,7 @@ function PracticeSessionInner() {
           );
         })}
 
-        {isProcessing && (
+        {processingStage === "thinking" && (
           <div className="flex items-center gap-2 text-xs text-slate-400">
             <span className="inline-block h-2 w-2 animate-bounce rounded-full bg-indigo-400" />
             <span className="inline-block h-2 w-2 animate-bounce rounded-full bg-indigo-400 [animation-delay:120ms]" />
@@ -912,6 +939,11 @@ function PracticeSessionInner() {
       <VoiceControlBar
         disabled={phase === "WRAP_UP"}
         isProcessing={isProcessing}
+        processingLabel={
+          processingStage === "transcribing"
+            ? "正在识别你说的英文..."
+            : "AI 教练正在思考..."
+        }
         hintWord={hintWord}
         hintLoading={hintLoading}
         onRequestHint={() => void handleRequestHint()}

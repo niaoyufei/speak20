@@ -14,6 +14,7 @@ import {
 interface VoiceControlBarProps {
   disabled: boolean;
   isProcessing: boolean;
+  processingLabel?: string;
   hintWord: string | null;
   hintLoading: boolean;
   onRequestHint: () => void;
@@ -45,6 +46,7 @@ function getSupportedMimeType(): string {
 export default function VoiceControlBar({
   disabled,
   isProcessing,
+  processingLabel,
   hintWord,
   hintLoading,
   onRequestHint,
@@ -328,7 +330,7 @@ export default function VoiceControlBar({
           {isProcessing ? (
             <>
               <Loader2 className="h-5 w-5 animate-spin" />
-              <span>AI 教练正在思考...</span>
+              <span>{processingLabel || "AI 教练正在思考..."}</span>
             </>
           ) : isRecording ? (
             <>

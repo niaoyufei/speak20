@@ -146,12 +146,46 @@ function PracticeSessionInner() {
 
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsBlobCacheRef = useRef<Map<string, string>>(new Map());
   const phaseTriggeredRef = useRef<Set<SessionPhase>>(new Set(["WARMUP"]));
   const userTurnCountRef = useRef(0);
   const messagesRef = useRef<ChatMessage[]>([]);
   messagesRef.current = messages;
 
-  // 朗读英文：优先调用 /api/tts（msedge-tts 真人神经语音），超时或失败自动降级 window.speechSynthesis
+  const fetchTtsUrl = useCallback(
+    async (text: string): Promise<string | null> => {
+      const clean = text.trim();
+      if (!clean) return null;
+      const cacheKey = `${voice}|${speechRate}|${clean}`;
+      const cached = ttsBlobCacheRef.current.get(cacheKey);
+      if (cached) return cached;
+
+      try {
+        const res = await fetchWithTimeout(
+          "/api/tts",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: clean, voice, rate: speechRate }),
+          },
+          18000
+        );
+        const contentType = res.headers.get("content-type") || "";
+        if (res.ok && contentType.includes("audio/mpeg")) {
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          ttsBlobCacheRef.current.set(cacheKey, url);
+          return url;
+        }
+      } catch {
+        // fallback handled by caller
+      }
+      return null;
+    },
+    [speechRate, voice]
+  );
+
+  // 朗读英文：优先命中本地音频缓存，其次调用 /api/tts（msedge-tts），超时或失败自动降级 window.speechSynthesis
   const speakEnglish = useCallback(
     async (text: string) => {
       if (!text.trim() || typeof window === "undefined") return;
@@ -171,24 +205,11 @@ function PracticeSessionInner() {
       };
 
       try {
-        const res = await fetchWithTimeout(
-          "/api/tts",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ text, voice, rate: speechRate }),
-          },
-          18000
-        );
-
-        const contentType = res.headers.get("content-type") || "";
-        if (res.ok && contentType.includes("audio/mpeg")) {
-          const blob = await res.blob();
-          const url = URL.createObjectURL(blob);
+        const url = await fetchTtsUrl(text);
+        if (url) {
           const audio = new Audio(url);
           activeAudioRef.current = audio;
           audio.onended = () => {
-            URL.revokeObjectURL(url);
             if (activeAudioRef.current === audio) {
               activeAudioRef.current = null;
             }
@@ -201,7 +222,7 @@ function PracticeSessionInner() {
         fallbackSpeak();
       }
     },
-    [speechRate, voice]
+    [fetchTtsUrl, speechRate, voice]
   );
 
   // 初始化检查暗号 + 读取昨日词块 + 开场破冰问题
@@ -252,7 +273,9 @@ function PracticeSessionInner() {
       timestamp: Date.now(),
     };
     setMessages([initMsg]);
-  }, [router, starterQuestion, track]);
+    // 后台预加载开场白真人语音，点开即播（不阻塞界面）
+    void fetchTtsUrl(openingText);
+  }, [fetchTtsUrl, router, starterQuestion, track]);
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -520,10 +543,14 @@ function PracticeSessionInner() {
       formData.append("scenarioId", scenario.id);
       formData.append("turnIndex", String(userTurnCountRef.current));
 
-      const res = await fetchWithTimeout("/api/stt", {
-        method: "POST",
-        body: formData,
-      });
+      const res = await fetchWithTimeout(
+        "/api/stt",
+        {
+          method: "POST",
+          body: formData,
+        },
+        25000
+      );
       const data = (await res.json()) as { text?: string; error?: string };
 
       if (!res.ok || !data.text) {

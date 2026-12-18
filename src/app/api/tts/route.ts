@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 
 export const runtime = "nodejs";
+export const maxDuration = 30;
 
 const ALLOWED_VOICES = new Set([
   "en-US-JennyNeural",

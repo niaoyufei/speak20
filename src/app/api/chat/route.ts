@@ -10,6 +10,7 @@ import {
 } from "@/lib/types";
 
 export const runtime = "nodejs";
+export const maxDuration = 30;
 
 function trackInstruction(track: AgeTrack): string {
   if (track === "preschool") {

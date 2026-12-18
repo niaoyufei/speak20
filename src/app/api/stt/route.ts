@@ -3,6 +3,7 @@ import { generateMockSttText } from "@/lib/mock-engine";
 import { SessionPhase } from "@/lib/types";
 
 export const runtime = "nodejs";
+export const maxDuration = 30;
 
 export async function POST(req: NextRequest) {
   try {
@@ -56,7 +57,7 @@ export async function POST(req: NextRequest) {
     upstreamForm.append("model", model);
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
+    const timer = setTimeout(() => controller.abort(), 22000);
 
     try {
       const upstreamRes = await fetch(`${baseUrl}/audio/transcriptions`, {

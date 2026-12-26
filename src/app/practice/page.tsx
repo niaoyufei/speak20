@@ -142,6 +142,10 @@ function PracticeSessionInner() {
   const [speechRate, setSpeechRate] = useState<number>(trackConfig.defaultRate);
   const [vocabOpen, setVocabOpen] = useState(false);
 
+  // 识别后先入框可修改再发送（可一键切回“说完直发”）
+  const [reviewBeforeSend, setReviewBeforeSend] = useState(true);
+  const [draftText, setDraftText] = useState("");
+
   const [diagnoseUserTurns, setDiagnoseUserTurns] = useState(0);
   const [yesterdayChunks, setYesterdayChunks] = useState<ChunkItem[]>([]);
   const [wrapUpResult, setWrapUpResult] = useState<WrapUpResult | null>(null);
@@ -608,17 +612,20 @@ function PracticeSessionInner() {
   }
 
   async function handleSendAudio(blob: Blob, mimeType: string) {
-    const placeholderId = `user-stt-${Date.now()}`;
-    const placeholderMsg: ChatMessage = {
-      id: placeholderId,
-      role: "user",
-      content: "🎙️ 正在识别你说的英文...",
-      phase,
-      timestamp: Date.now(),
-    };
-    const withPlaceholder = [...messagesRef.current, placeholderMsg];
-    messagesRef.current = withPlaceholder;
-    setMessages(withPlaceholder);
+    const placeholderId = !reviewBeforeSend ? `user-stt-${Date.now()}` : null;
+    if (placeholderId) {
+      const placeholderMsg: ChatMessage = {
+        id: placeholderId,
+        role: "user",
+        content: "🎙️ 正在识别你说的英文...",
+        phase,
+        timestamp: Date.now(),
+      };
+      const withPlaceholder = [...messagesRef.current, placeholderMsg];
+      messagesRef.current = withPlaceholder;
+      setMessages(withPlaceholder);
+    }
+
     setProcessingStage("transcribing");
     setErrorBanner(null);
 
@@ -644,12 +651,23 @@ function PracticeSessionInner() {
         throw new Error(data.error || "语音转文字失败，请重试。");
       }
 
-      // 识别完成，立刻把占位气泡替换为你说的真实英文，再发给 AI 思考
-      await handleUserUtterance(data.text, placeholderId);
+      if (reviewBeforeSend) {
+        // 先改字再发模式：识别完直接填入底部可编辑框，方便修改错词后点发送
+        setDraftText((prev) =>
+          prev.trim() ? `${prev.trim()} ${data.text}` : data.text || ""
+        );
+        setProcessingStage("idle");
+        return;
+      }
+
+      // 说完直发模式：立刻替换占位气泡并发送给 AI
+      await handleUserUtterance(data.text, placeholderId ?? undefined);
     } catch (err) {
-      const cleaned = messagesRef.current.filter((m) => m.id !== placeholderId);
-      messagesRef.current = cleaned;
-      setMessages(cleaned);
+      if (placeholderId) {
+        const cleaned = messagesRef.current.filter((m) => m.id !== placeholderId);
+        messagesRef.current = cleaned;
+        setMessages(cleaned);
+      }
       setProcessingStage("idle");
       setErrorBanner(
         err instanceof Error ? err.message : "语音识别失败，请重试。"
@@ -946,6 +964,10 @@ function PracticeSessionInner() {
         }
         hintWord={hintWord}
         hintLoading={hintLoading}
+        reviewBeforeSend={reviewBeforeSend}
+        draftText={draftText}
+        onChangeDraft={setDraftText}
+        onToggleReviewMode={() => setReviewBeforeSend((prev) => !prev)}
         onRequestHint={() => void handleRequestHint()}
         onClearHint={() => setHintWord(null)}
         onUnlockAudio={unlockAudioForMobile}

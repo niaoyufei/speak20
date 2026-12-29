@@ -19,8 +19,11 @@ import { fetchWithTimeout } from "@/lib/fetch-utils";
 import { getScenarioById } from "@/lib/scenarios";
 import {
   getAuthState,
+  getCustomScenes,
   getLastWrapUp,
+  getTextbookInput,
   markScenarioCompleted,
+  pickDueReviewItems,
   recordDailyStreak,
   saveChunksToLibrary,
   saveLastWrapUp,
@@ -33,6 +36,7 @@ import {
   ChunkItem,
   HighlightPhrase,
   ProficiencyLevel,
+  Scenario,
   SessionPhase,
   VoiceOptionId,
   WrapUpResult,
@@ -101,6 +105,7 @@ function PracticeSessionInner() {
   const trackConfig = getTrackConfig(trackParam);
   const track: AgeTrack = trackConfig.id;
   const scenarioId = searchParams.get("scenario");
+  const customSceneId = searchParams.get("customSceneId");
   const levelParam = searchParams.get("level") as ProficiencyLevel | null;
   const level: ProficiencyLevel =
     levelParam === "beginner" ||
@@ -110,7 +115,16 @@ function PracticeSessionInner() {
       : "intermediate";
   const starterQuestion = searchParams.get("starterQuestion");
   const starterTopic = searchParams.get("starterTopic");
-  const scenario = getScenarioById(scenarioId, track);
+
+  const [scenario, setScenario] = useState<Scenario>(() =>
+    getScenarioById(scenarioId, track)
+  );
+  const [isCustomScenario, setIsCustomScenario] = useState(false);
+  const [textbookInput, setTextbookInput] = useState("");
+  const [dueReviewItems, setDueReviewItems] = useState<ChunkItem[]>([]);
+  const [savedSentenceIds, setSavedSentenceIds] = useState<Set<string>>(
+    new Set()
+  );
 
   const warmupEndSeconds = trackConfig.warmupMinutes * 60;
   const roleplayEndSeconds =
@@ -314,8 +328,46 @@ function PracticeSessionInner() {
       setYesterdayChunks(last.chunks);
     }
 
-    const defaultOpening =
-      track === "preschool"
+    // 加载今日课本投喂与按自定义频率到期应抽查的句子/词块
+    setTextbookInput(getTextbookInput());
+    setDueReviewItems(pickDueReviewItems(3));
+
+    // 如果是从“自定义任意场景”进入，加载对应的场景与高频对话句袋
+    let activeCustomOpening: { en: string; zh: string } | null = null;
+    if (customSceneId) {
+      const foundCustom = getCustomScenes().find((s) => s.id === customSceneId);
+      if (foundCustom) {
+        setIsCustomScenario(true);
+        setScenario({
+          id: foundCustom.id,
+          track: foundCustom.track,
+          number: 0,
+          titleZh: foundCustom.titleZh,
+          titleEn: foundCustom.titleEn,
+          descriptionZh: foundCustom.promptZh,
+          category: "自定义",
+          openingLineEn: foundCustom.openingLineEn,
+          openingLineZh: foundCustom.openingLineZh,
+          mockHints: ["actually", "prefer", "could you"],
+          mockUserSamples: foundCustom.sentences.slice(0, 3).map((s) => s.example),
+          mockCoachReplies: [
+            {
+              en: "That sounded super natural! Tell me a bit more—what would you say next?",
+              zh: "说得超级自然！再多聊一点——接下来你会怎么说？",
+            },
+          ],
+          vocab: foundCustom.sentences,
+        });
+        activeCustomOpening = {
+          en: foundCustom.openingLineEn,
+          zh: foundCustom.openingLineZh,
+        };
+      }
+    }
+
+    const defaultOpening = activeCustomOpening
+      ? activeCustomOpening
+      : track === "preschool"
         ? {
             en: "Hi little friend! Ready to play? Are you happy today?",
             zh: "嗨小朋友！准备好一起玩英语了吗？你今天开心吗？",
@@ -351,7 +403,7 @@ function PracticeSessionInner() {
     setMessages([initMsg]);
     // 后台预加载开场白真人语音，点开即播（不阻塞界面）
     void fetchTtsUrl(openingText);
-  }, [fetchTtsUrl, router, starterQuestion, track]);
+  }, [customSceneId, fetchTtsUrl, router, starterQuestion, track]);
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -394,9 +446,18 @@ function PracticeSessionInner() {
               messages: compactHistory,
               phase: nextPhase,
               scenarioId: scenario.id,
+              customScenario: isCustomScenario
+                ? {
+                    titleZh: scenario.titleZh,
+                    titleEn: scenario.titleEn,
+                    descriptionZh: scenario.descriptionZh,
+                  }
+                : undefined,
+              textbookInput: textbookInput || undefined,
               track,
               level,
               yesterdayChunks,
+              dueReviewItems,
               mode: "chat",
               diagnoseTurn: nextDiagnoseTurn,
             }),
@@ -448,7 +509,19 @@ function PracticeSessionInner() {
         setProcessingStage("idle");
       }
     },
-    [level, scenario.id, speakEnglish, yesterdayChunks]
+    [
+      dueReviewItems,
+      isCustomScenario,
+      level,
+      scenario.descriptionZh,
+      scenario.id,
+      scenario.titleEn,
+      scenario.titleZh,
+      speakEnglish,
+      textbookInput,
+      track,
+      yesterdayChunks,
+    ]
   );
 
   // 触发阶段切换
@@ -766,14 +839,31 @@ function PracticeSessionInner() {
   }
 
   function handleSaveHighlight(item: HighlightPhrase, fallbackExample: string) {
-    saveChunksToLibrary([
-      {
-        phrase: item.phrase,
-        meaningZh: item.meaningZh,
-        example: item.example || fallbackExample,
-      },
-    ]);
+    saveChunksToLibrary(
+      [
+        {
+          phrase: item.phrase,
+          meaningZh: item.meaningZh,
+          example: item.example || fallbackExample,
+        },
+      ],
+      { kind: "chunk", defaultFrequency: "medium" }
+    );
     setSavedPhrases((prev) => new Set(prev).add(item.phrase));
+  }
+
+  function handleBookmarkAiSentence(msg: ChatMessage) {
+    saveChunksToLibrary(
+      [
+        {
+          phrase: msg.content,
+          meaningZh: msg.translationZh || `${scenario.titleZh} · 对话收藏句`,
+          example: msg.content,
+        },
+      ],
+      { kind: "sentence", defaultFrequency: "medium" }
+    );
+    setSavedSentenceIds((prev) => new Set(prev).add(msg.id));
   }
 
   return (
@@ -953,8 +1043,31 @@ function PracticeSessionInner() {
                     </p>
                   )}
 
-                  {/* 气泡底部仅保留真人朗读 */}
-                  <div className="mt-2 flex items-center justify-end">
+                  {/* 气泡底部：一键收藏整句 + 真人朗读 */}
+                  <div className="mt-2 flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleBookmarkAiSentence(msg)}
+                      disabled={savedSentenceIds.has(msg.id)}
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition active:scale-95 ${
+                        savedSentenceIds.has(msg.id)
+                          ? "bg-emerald-50 text-emerald-700"
+                          : "bg-slate-100 text-slate-600 hover:bg-violet-50 hover:text-violet-700"
+                      }`}
+                    >
+                      {savedSentenceIds.has(msg.id) ? (
+                        <>
+                          <Check className="h-3 w-3" />
+                          已存句库
+                        </>
+                      ) : (
+                        <>
+                          <BookmarkPlus className="h-3 w-3" />
+                          收藏句子
+                        </>
+                      )}
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => void speakEnglish(msg.content, true)}

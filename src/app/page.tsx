@@ -8,12 +8,15 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  FileText,
   Layers,
   LogOut,
   Play,
   Sparkles,
+  Wand2,
 } from "lucide-react";
 import AuthGate from "@/components/AuthGate";
+import CustomSceneDrawer from "@/components/CustomSceneDrawer";
 import LibraryDrawer from "@/components/LibraryDrawer";
 import ScenarioDrawer from "@/components/ScenarioDrawer";
 import VocabDrawer from "@/components/VocabDrawer";
@@ -26,14 +29,18 @@ import {
   getLastWrapUp,
   getLibraryChunks,
   getSavedTrack,
+  getTextbookInput,
   hasChosenTrack,
   incrementChunkMastered,
   removeLibraryChunk,
+  saveTextbookInput,
   saveTrack,
+  updateChunkFrequency,
 } from "@/lib/storage";
 import { getTrackConfig, TRACK_LIST } from "@/lib/tracks";
 import {
   AgeTrack,
+  CustomSceneRecord,
   LibraryChunk,
   ProficiencyLevel,
   Scenario,
@@ -75,6 +82,9 @@ export default function HomePage() {
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [vocabOpen, setVocabOpen] = useState(false);
   const [scenarioDrawerOpen, setScenarioDrawerOpen] = useState(false);
+  const [customSceneOpen, setCustomSceneOpen] = useState(false);
+  const [textbookOpen, setTextbookOpen] = useState(false);
+  const [textbookText, setTextbookText] = useState("");
 
   const isMock = process.env.NEXT_PUBLIC_MOCK_MODE === "true";
   const trackConfig = getTrackConfig(track);
@@ -98,6 +108,7 @@ export default function HomePage() {
 
     setLastWrapUp(getLastWrapUp());
     setLibrary(getLibraryChunks());
+    setTextbookText(getTextbookInput());
     setHydrated(true);
   }, []);
 
@@ -168,6 +179,15 @@ export default function HomePage() {
       params.set("starterTopic", starter.topicTitleZh);
       params.set("starterQuestion", starter.openingQuestionEn);
     }
+    router.push(`/practice?${params.toString()}`);
+  }
+
+  function startCustomScene(scene: CustomSceneRecord) {
+    const params = new URLSearchParams();
+    params.set("track", scene.track);
+    params.set("level", scene.level);
+    params.set("customSceneId", scene.id);
+    setCustomSceneOpen(false);
     router.push(`/practice?${params.toString()}`);
   }
 
@@ -378,6 +398,64 @@ export default function HomePage() {
         </div>
       </section>
 
+      {/* 快捷扩展入口：自定义任意场景 + 投喂今日课本 */}
+      <div className="mt-3.5 grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={() => setCustomSceneOpen(true)}
+          className="flex items-center justify-center gap-1.5 rounded-2xl border border-violet-200 bg-violet-50/70 py-2.5 text-xs font-bold text-violet-700 transition active:scale-95 hover:bg-violet-100/70"
+        >
+          <Wand2 className="h-3.5 w-3.5" />
+          自定义任意场景
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setTextbookOpen((prev) => !prev)}
+          className={`flex items-center justify-center gap-1.5 rounded-2xl border py-2.5 text-xs font-bold transition active:scale-95 ${
+            textbookText.trim()
+              ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+              : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+          }`}
+        >
+          <FileText className="h-3.5 w-3.5" />
+          {textbookText.trim() ? "已投喂课本词 ✓" : "投喂课本 / 单词"}
+        </button>
+      </div>
+
+      {/* 可折叠：今日课本/单词投喂框 */}
+      {textbookOpen && (
+        <div className="mt-2.5 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <p className="text-xs font-bold text-slate-800">
+              今日课本单词 / 句型 / 口语题（可选）
+            </p>
+            {textbookText.trim() && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTextbookText("");
+                  saveTextbookInput("");
+                }}
+                className="text-[11px] font-semibold text-rose-500"
+              >
+                清空
+              </button>
+            )}
+          </div>
+          <textarea
+            rows={2}
+            value={textbookText}
+            onChange={(e) => {
+              setTextbookText(e.target.value);
+              saveTextbookInput(e.target.value);
+            }}
+            placeholder="贴入本周课本单词、句型或口语题（如：prefer, balanced diet, in order to），AI 会在聊天里引导你用出来并抽查..."
+            className="mt-2 w-full resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800 outline-none focus:border-indigo-500 focus:bg-white"
+          />
+        </div>
+      )}
+
       {/* 进度轻提示 */}
       <div className="mt-3 flex items-center justify-between px-1 text-xs text-slate-400">
         <span>
@@ -432,13 +510,29 @@ export default function HomePage() {
         onSelect={(scenario) => setSelectedScenario(scenario)}
       />
 
-      {/* 抽屉：《专属表达库》 */}
+      {/* 抽屉：《专属表达 / 句库》 */}
       <LibraryDrawer
         open={libraryOpen}
         chunks={library}
         onClose={() => setLibraryOpen(false)}
         onMaster={(id) => setLibrary(incrementChunkMastered(id))}
+        onChangeFrequency={(id, freq) =>
+          setLibrary(updateChunkFrequency(id, freq))
+        }
         onDelete={(id) => setLibrary(removeLibraryChunk(id))}
+      />
+
+      {/* 抽屉：自定义任意场景 + 即时生成高频对话句袋 */}
+      <CustomSceneDrawer
+        open={customSceneOpen}
+        track={track}
+        level={level}
+        onClose={() => {
+          setCustomSceneOpen(false);
+          setLibrary(getLibraryChunks());
+        }}
+        onSpeak={(text) => void speakPreview(text)}
+        onStartCustomScene={startCustomScene}
       />
 
       {/* 抽屉：本课高频词袋 */}

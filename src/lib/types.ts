@@ -102,10 +102,28 @@ export interface WrapUpResult {
   praiseEn?: string;
 }
 
+export type ReviewFrequency = "high" | "medium" | "low" | "paused";
+
 export interface LibraryChunk extends ChunkItem {
   id: string;
+  kind?: "chunk" | "sentence";
+  reviewFrequency?: ReviewFrequency;
+  lastReviewedAt?: string;
   createdAt: string;
   masteredCount: number;
+}
+
+export interface CustomSceneRecord {
+  id: string;
+  promptZh: string;
+  track: AgeTrack;
+  level: ProficiencyLevel;
+  titleZh: string;
+  titleEn: string;
+  openingLineEn: string;
+  openingLineZh: string;
+  sentences: VocabItem[];
+  createdAt: string;
 }
 
 export interface AuthState {
@@ -129,13 +147,31 @@ export interface ChatRequestPayload {
   messages: Array<{ role: "user" | "assistant"; content: string }>;
   phase: SessionPhase;
   scenarioId?: string;
+  customScenario?: {
+    titleZh: string;
+    titleEn: string;
+    descriptionZh: string;
+  };
+  textbookInput?: string;
   track?: AgeTrack;
   level?: ProficiencyLevel;
   yesterdayChunks?: ChunkItem[];
-  mode?: "chat" | "hint" | "rewrite_intent";
+  dueReviewItems?: ChunkItem[];
+  mode?: "chat" | "hint" | "rewrite_intent" | "generate_scene";
+  scenePromptZh?: string;
+  existingSentences?: string[];
+  generateCount?: number;
   chineseIntent?: string;
   originalUserSaid?: string;
   diagnoseTurn?: number;
+}
+
+export interface GeneratedScenePayload {
+  titleZh: string;
+  titleEn: string;
+  openingLineEn: string;
+  openingLineZh: string;
+  sentences: VocabItem[];
 }
 
 export interface ChatResponsePayload {
@@ -145,6 +181,7 @@ export interface ChatResponsePayload {
   hintWord?: string;
   diagnosticRewrites?: RewriteItem[];
   intentRewrite?: IntentRewriteResult;
+  generatedScene?: GeneratedScenePayload;
   wrapUp?: WrapUpResult;
   isSpotCheck?: boolean;
   error?: string;

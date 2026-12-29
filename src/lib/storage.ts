@@ -1,6 +1,14 @@
-import { AgeTrack, AuthState, ChunkItem, LibraryChunk, WrapUpResult } from "./types";
+import {
+  AgeTrack,
+  AuthState,
+  ChunkItem,
+  CustomSceneRecord,
+  LibraryChunk,
+  ReviewFrequency,
+  WrapUpResult,
+} from "./types";
 
-// 严格遵守 GEMINI.md 规定的 3 个固定 localStorage 键名，额外增加学段偏好键
+// 严格遵守 GEMINI.md 规定的 3 个固定 localStorage 键名，额外键用于新功能扩展
 export const STORAGE_KEYS = {
   AUTH: "speak20_auth",
   LIBRARY: "speak20_library",
@@ -9,6 +17,8 @@ export const STORAGE_KEYS = {
   TRACK_CHOSEN: "speak20_track_chosen",
   PROGRESS: "speak20_progress",
   STREAK: "speak20_streak",
+  CUSTOM_SCENES: "speak20_custom_scenes",
+  TEXTBOOK_INPUT: "speak20_textbook_input",
 } as const;
 
 function isBrowser(): boolean {
@@ -60,7 +70,10 @@ export function getLibraryChunks(): LibraryChunk[] {
   }
 }
 
-export function saveChunksToLibrary(chunks: ChunkItem[]): LibraryChunk[] {
+export function saveChunksToLibrary(
+  chunks: ChunkItem[],
+  options?: { kind?: "chunk" | "sentence"; defaultFrequency?: ReviewFrequency }
+): LibraryChunk[] {
   if (!isBrowser()) return [];
   const existing = getLibraryChunks();
   const existingPhrases = new Set(
@@ -68,6 +81,8 @@ export function saveChunksToLibrary(chunks: ChunkItem[]): LibraryChunk[] {
   );
 
   const now = new Date().toISOString();
+  const kind = options?.kind ?? "chunk";
+  const defaultFreq = options?.defaultFrequency ?? "medium";
   const newItems: LibraryChunk[] = [];
 
   for (const chunk of chunks) {
@@ -76,6 +91,8 @@ export function saveChunksToLibrary(chunks: ChunkItem[]): LibraryChunk[] {
     existingPhrases.add(normalized);
     newItems.push({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      kind,
+      reviewFrequency: defaultFreq,
       phrase: chunk.phrase,
       meaningZh: chunk.meaningZh,
       example: chunk.example,
@@ -91,6 +108,70 @@ export function saveChunksToLibrary(chunks: ChunkItem[]): LibraryChunk[] {
     // ignore quota errors
   }
   return merged;
+}
+
+export function updateChunkFrequency(
+  id: string,
+  frequency: ReviewFrequency
+): LibraryChunk[] {
+  if (!isBrowser()) return [];
+  const existing = getLibraryChunks();
+  const updated = existing.map((item) =>
+    item.id === id ? { ...item, reviewFrequency: frequency } : item
+  );
+  try {
+    window.localStorage.setItem(STORAGE_KEYS.LIBRARY, JSON.stringify(updated));
+  } catch {
+    // ignore
+  }
+  return updated;
+}
+
+// 按自定义考察频率挑选 2~3 条本次应复习的句子/词块，并更新 lastReviewedAt
+export function pickDueReviewItems(maxCount = 3): ChunkItem[] {
+  if (!isBrowser()) return [];
+  const all = getLibraryChunks();
+  const nowMs = Date.now();
+
+  const scoreItem = (item: LibraryChunk): number => {
+    const freq = item.reviewFrequency ?? "medium";
+    if (freq === "paused") return -1;
+    const lastMs = item.lastReviewedAt ? Date.parse(item.lastReviewedAt) : 0;
+    const hoursSince = lastMs ? (nowMs - lastMs) / 3600000 : 999;
+
+    if (freq === "high") return 1000 + hoursSince;
+    if (freq === "medium") {
+      // 中频：隔次/隔天优先
+      return hoursSince >= 12 ? 500 + hoursSince : 100 + hoursSince;
+    }
+    // 低频：间隔较久才挑出
+    return hoursSince >= 48 ? 200 + hoursSince : -1;
+  };
+
+  const ranked = all
+    .map((item) => ({ item, score: scoreItem(item) }))
+    .filter((entry) => entry.score >= 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, maxCount);
+
+  if (ranked.length === 0) return [];
+
+  const pickedIds = new Set(ranked.map((r) => r.item.id));
+  const nowIso = new Date().toISOString();
+  const updated = all.map((item) =>
+    pickedIds.has(item.id) ? { ...item, lastReviewedAt: nowIso } : item
+  );
+  try {
+    window.localStorage.setItem(STORAGE_KEYS.LIBRARY, JSON.stringify(updated));
+  } catch {
+    // ignore
+  }
+
+  return ranked.map(({ item }) => ({
+    phrase: item.phrase,
+    meaningZh: item.meaningZh,
+    example: item.example,
+  }));
 }
 
 export function incrementChunkMastered(id: string): LibraryChunk[] {
@@ -249,5 +330,58 @@ export function getDailyStreak(): number {
     return parsed.count || 0;
   } catch {
     return 0;
+  }
+}
+
+export function getCustomScenes(): CustomSceneRecord[] {
+  if (!isBrowser()) return [];
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEYS.CUSTOM_SCENES);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CustomSceneRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomScene(scene: CustomSceneRecord): CustomSceneRecord[] {
+  if (!isBrowser()) return [];
+  const existing = getCustomScenes().filter((s) => s.id !== scene.id);
+  const next = [scene, ...existing].slice(0, 30);
+  try {
+    window.localStorage.setItem(STORAGE_KEYS.CUSTOM_SCENES, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export function deleteCustomScene(id: string): CustomSceneRecord[] {
+  if (!isBrowser()) return [];
+  const next = getCustomScenes().filter((s) => s.id !== id);
+  try {
+    window.localStorage.setItem(STORAGE_KEYS.CUSTOM_SCENES, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export function getTextbookInput(): string {
+  if (!isBrowser()) return "";
+  try {
+    return window.localStorage.getItem(STORAGE_KEYS.TEXTBOOK_INPUT) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveTextbookInput(text: string): void {
+  if (!isBrowser()) return;
+  try {
+    window.localStorage.setItem(STORAGE_KEYS.TEXTBOOK_INPUT, text);
+  } catch {
+    // ignore
   }
 }

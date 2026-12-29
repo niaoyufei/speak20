@@ -144,6 +144,29 @@ export function generateMockChatResponse(
     return { hintWord };
   }
 
+  if (mode === "generate_scene") {
+    const prompt = (payload.scenePromptZh || "日常聊天").slice(0, 12);
+    const lvl = payload.level || "intermediate";
+    return {
+      generatedScene: {
+        titleZh: prompt,
+        titleEn: "Custom Everyday Scene",
+        openingLineEn: "Hey! Dinner is almost ready—what looks tastiest to you tonight?",
+        openingLineZh: "嘿！晚饭马上就好啦——今晚哪道菜看起来最香？",
+        sentences: [
+          { term: "dig in", meaningZh: "快开动吃吧！", example: "Everything is ready—let's dig in!", level: lvl },
+          { term: "try a bite", meaningZh: "尝一口试试", example: "Just try a tiny bite of the broccoli!", level: lvl },
+          { term: "pass the ...", meaningZh: "把……递给我一下", example: "Could you pass me the napkins, please?", level: lvl },
+          { term: "picky eater", meaningZh: "挑食的小朋友", example: "Let's not be a picky eater tonight.", level: lvl },
+          { term: "I'm stuffed", meaningZh: "我吃得超级饱", example: "That was delicious—I'm totally stuffed!", level: lvl },
+          { term: "seconds", meaningZh: "再来一碗/第二份", example: "Can I have seconds of the soup?", level: lvl },
+          { term: "clear the table", meaningZh: "一起收拾餐桌", example: "Let's help clear the table after dinner.", level: lvl },
+          { term: "wash your hands", meaningZh: "饭前先洗手", example: "Don't forget to wash your hands before eating!", level: lvl },
+        ],
+      },
+    };
+  }
+
   if (mode === "rewrite_intent") {
     return {
       intentRewrite: {

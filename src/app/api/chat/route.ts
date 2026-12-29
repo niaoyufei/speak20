@@ -5,6 +5,7 @@ import {
   AgeTrack,
   ChatRequestPayload,
   ChatResponsePayload,
+  GeneratedScenePayload,
   IntentRewriteResult,
   ProficiencyLevel,
   WrapUpResult,
@@ -38,14 +39,62 @@ function levelInstruction(level: ProficiencyLevel): string {
 
 function buildSystemPrompt(payload: ChatRequestPayload): string {
   const track: AgeTrack = payload.track || "adult";
-  const scenario = getScenarioById(payload.scenarioId, track);
+  const builtInScenario = getScenarioById(payload.scenarioId, track);
+  const scenario = payload.customScenario
+    ? {
+        ...builtInScenario,
+        titleZh: payload.customScenario.titleZh,
+        titleEn: payload.customScenario.titleEn,
+        descriptionZh: payload.customScenario.descriptionZh,
+      }
+    : builtInScenario;
   const level = payload.level || "intermediate";
-  const yesterdayList =
-    payload.yesterdayChunks && payload.yesterdayChunks.length > 0
-      ? payload.yesterdayChunks
-          .map((c) => `"${c.phrase}" (${c.meaningZh})`)
-          .join("; ")
-      : "";
+  const textbookInput = (payload.textbookInput || "").trim();
+
+  const reviewItems = [
+    ...(payload.dueReviewItems || []),
+    ...(payload.yesterdayChunks || []),
+  ];
+  const uniqueReview = reviewItems
+    .filter(
+      (item, idx, arr) =>
+        arr.findIndex(
+          (x) => x.phrase.toLowerCase() === item.phrase.toLowerCase()
+        ) === idx
+    )
+    .slice(0, 4);
+  const reviewList = uniqueReview
+    .map((c) => `"${c.phrase}" (${c.meaningZh})`)
+    .join("; ");
+
+  if (payload.mode === "generate_scene") {
+    const count = payload.generateCount || 9;
+    const avoidList =
+      payload.existingSentences && payload.existingSentences.length > 0
+        ? `\nDO NOT repeat or duplicate any of these existing sentences:\n${payload.existingSentences.join("\n")}`
+        : "";
+    return `You are Speak20, a bilingual spoken English curriculum designer.
+The user described a custom real-life scene in Chinese:
+"${payload.scenePromptZh || ""}"
+${trackInstruction(track)}
+${levelInstruction(level)}
+Generate ${count} of the most practical, high-frequency, natural spoken English sentences people actually say in this exact scene (matched strictly to the user's age track and proficiency level).${avoidList}
+Return STRICT JSON with this exact schema:
+{
+  "titleZh": "concise 4-10 char Chinese title for this scene",
+  "titleEn": "concise natural English title",
+  "openingLineEn": "1 warm, natural in-character English opening line to start roleplaying this scene (with 1 question)",
+  "openingLineZh": "natural Chinese translation of openingLineEn",
+  "sentences": [
+    {
+      "term": "short key phrase or sentence pattern (2-5 words)",
+      "meaningZh": "natural Chinese meaning of the full example sentence",
+      "example": "complete, natural high-frequency spoken English sentence for this scene",
+      "level": "${level}"
+    }
+  ]
+}`;
+  }
 
   if (payload.mode === "hint") {
     return `You are Speak20, a supportive spoken English coach.
@@ -145,35 +194,39 @@ STRICT RULES:
 }
 Include 1-2 useful phrases in "highlights" that appear verbatim in "reply".`;
 
+  const textbookGuidance = textbookInput
+    ? `\nTODAY'S TEXTBOOK / CUSTOM TARGET MATERIAL (IMPORTANT): The learner specifically wants to practice these words/patterns/questions today:\n"${textbookInput}"\nNaturally weave opportunities for the learner to use these target words/patterns during conversation, and specifically test/upgrade them during DIAGNOSE and SPOT_CHECK.`
+    : "";
+
+  const reviewGuidance = reviewList
+    ? `\nSILENT SPACED-REPETITION LOOP: The learner has these saved expressions/sentences due for review: ${reviewList}. Look for a natural moment to gently prompt them to use one of these.`
+    : "";
+
   if (payload.phase === "WARMUP") {
     return `${baseRules}
-PHASE: WARMUP (0-3 min). Chat casually about one small thing from the user's day to get them talking comfortably.${
-      yesterdayList
-        ? `\nSILENT MEMORY LOOP: Yesterday the user learned these chunks: ${yesterdayList}. Naturally look for a relaxed moment to nudge them to use one of these chunks.`
-        : ""
-    }`;
+PHASE: WARMUP. Chat casually about one small thing from the user's day to get them talking comfortably.${reviewGuidance}${textbookGuidance}`;
   }
 
   if (payload.phase === "ROLEPLAY") {
     return `${baseRules}
-PHASE: ROLEPLAY (3-15 min). Act in-character for the scenario: "${scenario.titleEn}" (${scenario.titleZh} - ${scenario.descriptionZh}). Stay fully in character, keep replies snappy (2-3 short sentences, 1 question).`;
+PHASE: ROLEPLAY. Act in-character for the scenario: "${scenario.titleEn}" (${scenario.titleZh} - ${scenario.descriptionZh}). Stay fully in character, keep replies snappy, 1 question per turn.${reviewGuidance}${textbookGuidance}`;
   }
 
   if (payload.phase === "DIAGNOSE") {
     if ((payload.diagnoseTurn ?? 0) === 0) {
       return `${baseRules}
-PHASE: DIAGNOSE (15-20 min, Turn 1).
-1. You MUST populate "diagnosticRewrites" with 3 concrete upgrades (userSaid vs nativeWay + keyPhrase + 1-sentence tipZh). If the conversation so far is short, base them on the 3 most common Chinese-English pitfalls for the "${scenario.titleEn}" scenario.
+PHASE: DIAGNOSE (Turn 1).
+1. You MUST populate "diagnosticRewrites" with 3 concrete upgrades based on what the user ACTUALLY said (userSaid + intendedZh + nativeWay + keyPhrase + 1-sentence tipZh).${textbookGuidance}
 2. In "reply", briefly praise their effort and immediately give them a fresh mini real-life scenario to practice using upgrade #1.`;
     }
     return `${baseRules}
-PHASE: DIAGNOSE (15-20 min). Give warm quick feedback on their attempt and give 1 new mini real-life situation to practice another upgraded phrase.`;
+PHASE: DIAGNOSE. Give warm quick feedback on their attempt and give 1 new mini real-life situation to practice another upgraded phrase.${textbookGuidance}`;
   }
 
   // SPOT_CHECK
   return `${baseRules}
 PHASE: SPOT_CHECK (Sudden recall test after 2 diagnose turns).
-Challenge the user with a quick, lively real-life situation where they must spontaneously reuse one of the native phrases just practiced. Keep it encouraging, 2-3 short sentences, 1 question.`;
+Challenge the user with a quick, lively real-life situation where they must spontaneously reuse one of the native phrases just practiced (or one of today's textbook targets / due review items). Keep it encouraging, 1 question.${textbookGuidance}`;
 }
 
 function safeParseJson<T>(raw: string): T | null {
@@ -253,10 +306,13 @@ export async function POST(req: NextRequest) {
       payload.phase === "WRAP_UP" ||
       payload.mode === "hint" ||
       payload.mode === "rewrite_intent" ||
+      payload.mode === "generate_scene" ||
       normalizedHistory[normalizedHistory.length - 1].role !== "user"
     ) {
       const promptText =
-        payload.mode === "rewrite_intent"
+        payload.mode === "generate_scene"
+          ? `Generate the custom scene JSON and high-frequency spoken sentences for: "${payload.scenePromptZh || ""}"`
+          : payload.mode === "rewrite_intent"
           ? `Please translate and upgrade my exact Chinese intent into native spoken English JSON: "${payload.chineseIntent || ""}"`
           : payload.phase === "WRAP_UP"
           ? "Please generate the final Wrap Up JSON summary now."
@@ -326,6 +382,17 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           hintWord: parsed?.hintWord?.trim() || content.split(/\s+/)[0] || "actually",
         });
+      }
+
+      if (payload.mode === "generate_scene") {
+        const parsed = safeParseJson<GeneratedScenePayload>(content);
+        if (!parsed || !Array.isArray(parsed.sentences) || parsed.sentences.length === 0) {
+          return NextResponse.json(
+            { error: "场景句袋生成失败，请换句话描述再试一次。" },
+            { status: 502 }
+          );
+        }
+        return NextResponse.json({ generatedScene: parsed });
       }
 
       if (payload.mode === "rewrite_intent") {

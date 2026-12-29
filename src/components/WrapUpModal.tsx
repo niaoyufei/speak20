@@ -1,26 +1,55 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toPng } from "html-to-image";
 import {
   BookmarkPlus,
   Check,
+  CheckCircle2,
+  Circle,
   Download,
+  Flame,
   Loader2,
+  PenLine,
   Sparkles,
+  Star,
+  Volume2,
   X,
 } from "lucide-react";
+import { fetchWithTimeout } from "@/lib/fetch-utils";
 import { saveChunksToLibrary } from "@/lib/storage";
-import { WrapUpResult } from "@/lib/types";
+import {
+  AgeTrack,
+  ChatResponsePayload,
+  IntentRewriteResult,
+  ProficiencyLevel,
+  WrapUpResult,
+} from "@/lib/types";
 
 interface WrapUpModalProps {
   open: boolean;
   result: WrapUpResult | null;
   elapsedSeconds: number;
+  streakDays: number;
+  track: AgeTrack;
+  level: ProficiencyLevel;
+  scenarioId: string;
   scenarioTitleZh: string;
+  onSpeak?: (text: string) => void;
   onClose: () => void;
   onFinishHome: () => void;
 }
+
+const CONFETTI_PIECES = [
+  { left: "8%", bg: "bg-amber-400", delay: "0ms" },
+  { left: "18%", bg: "bg-indigo-500", delay: "120ms" },
+  { left: "29%", bg: "bg-emerald-400", delay: "60ms" },
+  { left: "41%", bg: "bg-rose-400", delay: "180ms" },
+  { left: "53%", bg: "bg-violet-500", delay: "90ms" },
+  { left: "65%", bg: "bg-amber-300", delay: "210ms" },
+  { left: "77%", bg: "bg-emerald-500", delay: "40ms" },
+  { left: "89%", bg: "bg-pink-400", delay: "150ms" },
+];
 
 function renderHighlighted(sentence: string, keyPhrase?: string) {
   if (!keyPhrase || !keyPhrase.trim()) return sentence;
@@ -44,14 +73,45 @@ export default function WrapUpModal({
   open,
   result,
   elapsedSeconds,
+  streakDays,
+  track,
+  level,
+  scenarioId,
   scenarioTitleZh,
+  onSpeak,
   onClose,
   onFinishHome,
 }: WrapUpModalProps) {
   const [savedToLibrary, setSavedToLibrary] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
+  const [showConfetti, setShowConfetti] = useState(false);
+
+  // 每条改写的中文原意深度校正
+  const [editingIdx, setEditingIdx] = useState<number | null>(null);
+  const [intentInput, setIntentInput] = useState("");
+  const [intentLoading, setIntentLoading] = useState(false);
+  const [customByIdx, setCustomByIdx] = useState<
+    Record<number, IntentRewriteResult>
+  >({});
+
+  // 额外补一句刚才憋着没说出口的中文
+  const [extraChinese, setExtraChinese] = useState("");
+  const [extraLoading, setExtraLoading] = useState(false);
+  const [extraResult, setExtraResult] = useState<IntentRewriteResult | null>(
+    null
+  );
+  const [savedCustomSet, setSavedCustomSet] = useState<Set<string>>(new Set());
+
   const cardRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (open && result) {
+      setShowConfetti(true);
+      const t = setTimeout(() => setShowConfetti(false), 2100);
+      return () => clearTimeout(t);
+    }
+  }, [open, result]);
 
   if (!open || !result) return null;
 
@@ -62,10 +122,87 @@ export default function WrapUpModal({
     day: "2-digit",
   });
 
+  const goals = result.goals ?? [];
+  const completedCount = goals.filter((g) => g.completed).length;
+  const computedRate =
+    typeof result.completionRate === "number"
+      ? Math.max(0, Math.min(100, Math.round(result.completionRate)))
+      : goals.length > 0
+      ? Math.round((completedCount / goals.length) * 100)
+      : 100;
+
+  const isKidsTrack = track === "preschool" || track === "primary";
+
   function handleSaveLibrary() {
     if (!result) return;
     saveChunksToLibrary(result.chunks);
     setSavedToLibrary(true);
+  }
+
+  function handleSaveCustomItem(res: IntentRewriteResult) {
+    saveChunksToLibrary([
+      {
+        phrase: res.keyPhrase || res.casualEn,
+        meaningZh: res.tipZh,
+        example: res.casualEn,
+      },
+    ]);
+    setSavedCustomSet((prev) => new Set(prev).add(res.casualEn));
+  }
+
+  async function requestIntentRewrite(
+    chineseText: string,
+    originalUserSaid?: string
+  ): Promise<IntentRewriteResult | null> {
+    const res = await fetchWithTimeout("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messages: [],
+        phase: "DIAGNOSE",
+        scenarioId,
+        track,
+        level,
+        mode: "rewrite_intent",
+        chineseIntent: chineseText,
+        originalUserSaid,
+      }),
+    });
+    const data = (await res.json()) as ChatResponsePayload;
+    if (res.ok && data.intentRewrite) {
+      return data.intentRewrite;
+    }
+    return null;
+  }
+
+  async function handleRewriteItem(idx: number, originalUserSaid: string) {
+    const clean = intentInput.trim();
+    if (!clean || intentLoading) return;
+    setIntentLoading(true);
+    try {
+      const out = await requestIntentRewrite(clean, originalUserSaid);
+      if (out) {
+        setCustomByIdx((prev) => ({ ...prev, [idx]: out }));
+        setEditingIdx(null);
+        setIntentInput("");
+      }
+    } finally {
+      setIntentLoading(false);
+    }
+  }
+
+  async function handleExtraChinese() {
+    const clean = extraChinese.trim();
+    if (!clean || extraLoading) return;
+    setExtraLoading(true);
+    try {
+      const out = await requestIntentRewrite(clean);
+      if (out) {
+        setExtraResult(out);
+      }
+    } finally {
+      setExtraLoading(false);
+    }
   }
 
   async function handleExportPng() {
@@ -92,16 +229,32 @@ export default function WrapUpModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/55 backdrop-blur-[2px] sm:items-center">
-      <div className="flex max-h-[90dvh] w-full max-w-[430px] flex-col rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl">
+      <div className="relative flex max-h-[92dvh] w-full max-w-[430px] flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl">
+        {/* 通关五彩礼花动效 */}
+        {showConfetti && (
+          <div
+            className="pointer-events-none absolute inset-x-0 top-0 z-20 h-44 overflow-hidden"
+            aria-hidden="true"
+          >
+            {CONFETTI_PIECES.map((piece, i) => (
+              <span
+                key={i}
+                className={`animate-confetti absolute top-2 h-2.5 w-2.5 rounded-sm ${piece.bg}`}
+                style={{ left: piece.left, animationDelay: piece.delay }}
+              />
+            ))}
+          </div>
+        )}
+
         {/* 顶部标题 */}
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
           <div className="flex items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
               <Sparkles className="h-4 w-4" />
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                今日口袋错题卡
+                🎉 今日通关 · 口袋错题卡
               </h2>
               <p className="text-[11px] text-slate-500">
                 明日 3 个新话题已自动保存至首页
@@ -120,6 +273,74 @@ export default function WrapUpModal({
 
         {/* 滚动内容 */}
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+          {/* 战绩庆祝横幅 */}
+          <div className="rounded-2xl bg-gradient-to-r from-indigo-600 via-violet-600 to-emerald-600 p-3.5 text-white shadow-sm">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 text-xs font-bold">
+                <Flame className="h-4 w-4 text-amber-300" />
+                <span>连续打卡第 {Math.max(1, streakDays)} 天</span>
+              </div>
+              {isKidsTrack && (
+                <div className="flex items-center gap-0.5 text-amber-300">
+                  <Star className="h-4 w-4 fill-current animate-bounce" />
+                  <Star className="h-4 w-4 fill-current animate-bounce [animation-delay:120ms]" />
+                  <Star className="h-4 w-4 fill-current animate-bounce [animation-delay:240ms]" />
+                </div>
+              )}
+            </div>
+            <div className="mt-2.5 grid grid-cols-2 gap-2 text-center">
+              <div className="rounded-xl bg-white/15 px-2 py-2">
+                <p className="text-[10px] text-white/80">实际开口耗时</p>
+                <p className="mt-0.5 text-base font-extrabold">
+                  {minutesText} 分钟
+                </p>
+              </div>
+              <div className="rounded-xl bg-white/15 px-2 py-2">
+                <p className="text-[10px] text-white/80">场景任务完成度</p>
+                <p className="mt-0.5 text-base font-extrabold">
+                  {computedRate}%
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* 动态拆解的场景小目标清单 */}
+          {goals.length > 0 && (
+            <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+              <div className="mb-2 flex items-center justify-between">
+                <h3 className="text-xs font-bold text-slate-800">
+                  本场景目标拆解（已完成 {completedCount}/{goals.length}）
+                </h3>
+                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                  {computedRate}%
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {goals.map((g, i) => (
+                  <div
+                    key={`${g.titleZh}-${i}`}
+                    className="flex items-center gap-2 text-xs"
+                  >
+                    {g.completed ? (
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                    ) : (
+                      <Circle className="h-4 w-4 shrink-0 text-slate-300" />
+                    )}
+                    <span
+                      className={
+                        g.completed
+                          ? "font-medium text-slate-800"
+                          : "text-slate-400"
+                      }
+                    >
+                      {g.titleZh}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* 可导出的极简打卡图区域 */}
           <div
             ref={cardRef}
@@ -139,35 +360,213 @@ export default function WrapUpModal({
                   {todayStr}
                 </p>
                 <p className="text-[11px] text-emerald-700">
-                  开口练习 {minutesText} 分钟
+                  开口 {minutesText} 分钟 · 完成度 {computedRate}%
                 </p>
               </div>
             </div>
 
             <div className="mt-3 space-y-2.5">
               <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                今日 3 句地道升级
+                今日真实表达 · 地道升级
               </p>
-              {result.rewrites.map((item, idx) => (
-                <div
-                  key={`${item.nativeWay}-${idx}`}
-                  className="rounded-xl bg-white/95 p-3 ring-1 ring-slate-200/70"
-                >
-                  <p className="text-[11px] text-slate-500">
-                    <span className="mr-1 rounded bg-slate-100 px-1 py-0.5 text-[10px] font-semibold text-slate-500">
-                      原句
-                    </span>
-                    {item.userSaid}
-                  </p>
-                  <p className="mt-1.5 text-xs font-bold leading-relaxed text-slate-900">
-                    {renderHighlighted(item.nativeWay, item.keyPhrase)}
-                  </p>
-                  <p className="mt-1 text-[11px] text-indigo-700">
-                    💡 {item.tipZh}
-                  </p>
-                </div>
-              ))}
+              {result.rewrites.map((item, idx) => {
+                const custom = customByIdx[idx];
+                const isEditing = editingIdx === idx;
+                return (
+                  <div
+                    key={`${item.nativeWay}-${idx}`}
+                    className="rounded-xl bg-white/95 p-3 ring-1 ring-slate-200/70"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11px] text-slate-500">
+                          <span className="mr-1 rounded bg-slate-100 px-1 py-0.5 text-[10px] font-semibold text-slate-500">
+                            原句
+                          </span>
+                          {item.userSaid}
+                        </p>
+                        {item.intendedZh && (
+                          <p className="mt-1 text-[10px] text-slate-400">
+                            AI 理解原意：{item.intendedZh}
+                          </p>
+                        )}
+                        <p className="mt-1.5 text-xs font-bold leading-relaxed text-slate-900">
+                          {renderHighlighted(item.nativeWay, item.keyPhrase)}
+                        </p>
+                      </div>
+                      {onSpeak && (
+                        <button
+                          type="button"
+                          onClick={() => onSpeak(item.nativeWay)}
+                          className="shrink-0 rounded-full bg-emerald-50 p-1 text-emerald-700"
+                        >
+                          <Volume2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <p className="mt-1 text-[11px] text-indigo-700">
+                      💡 {item.tipZh}
+                    </p>
+
+                    {/* 校正中文原意 */}
+                    <div className="mt-1.5 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isEditing) {
+                            setEditingIdx(null);
+                          } else {
+                            setEditingIdx(idx);
+                            setIntentInput(item.intendedZh || "");
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-600"
+                      >
+                        <PenLine className="h-2.5 w-2.5" />
+                        {isEditing ? "取消" : "改写中文原意"}
+                      </button>
+                    </div>
+
+                    {isEditing && (
+                      <div className="mt-1.5 flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={intentInput}
+                          onChange={(e) => setIntentInput(e.target.value)}
+                          placeholder="输入你想表达的准确中文..."
+                          className="min-w-0 flex-1 rounded-lg border border-indigo-200 px-2 py-1 text-xs outline-none focus:border-indigo-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleRewriteItem(idx, item.userSaid)
+                          }
+                          disabled={!intentInput.trim() || intentLoading}
+                          className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-bold text-white disabled:opacity-50"
+                        >
+                          {intentLoading ? "..." : "生成"}
+                        </button>
+                      </div>
+                    )}
+
+                    {custom && (
+                      <div className="mt-2 space-y-1 rounded-lg bg-indigo-50/70 p-2 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-bold text-indigo-800">
+                            ✨ 按你的中文原意生成
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleSaveCustomItem(custom)}
+                            disabled={savedCustomSet.has(custom.casualEn)}
+                            className="text-[10px] font-semibold text-indigo-700 underline"
+                          >
+                            {savedCustomSet.has(custom.casualEn)
+                              ? "已存表达库"
+                              : "+存表达库"}
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-slate-800">
+                          <strong>口语：</strong>
+                          {custom.casualEn}
+                        </p>
+                        <p className="text-[11px] text-slate-800">
+                          <strong>礼貌：</strong>
+                          {custom.politeEn}
+                        </p>
+                        <p className="text-[10px] text-indigo-700">
+                          💡 {custom.tipZh}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
+          </div>
+
+          {/* 补一句刚才憋着没说出口的中文 */}
+          <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50/40 p-3.5">
+            <p className="text-xs font-bold text-indigo-900">
+              💬 刚才有哪句中文憋着没说出口？
+            </p>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              写下来，AI 立刻帮你翻译成最地道的母语说法带走
+            </p>
+            <div className="mt-2 flex items-center gap-1.5">
+              <input
+                type="text"
+                value={extraChinese}
+                onChange={(e) => setExtraChinese(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleExtraChinese();
+                }}
+                placeholder="例如：这件显胖，有没有更宽松一点的？"
+                className="min-w-0 flex-1 rounded-xl border border-indigo-200 bg-white px-3 py-2 text-xs outline-none focus:border-indigo-500"
+              />
+              <button
+                type="button"
+                onClick={() => void handleExtraChinese()}
+                disabled={!extraChinese.trim() || extraLoading}
+                className="inline-flex shrink-0 items-center justify-center rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+              >
+                {extraLoading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  "地道转换"
+                )}
+              </button>
+            </div>
+
+            {extraResult && (
+              <div className="mt-2.5 space-y-1.5 rounded-xl bg-white p-3 ring-1 ring-indigo-100">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs text-slate-800">
+                    <span className="font-bold text-indigo-600">口语：</span>
+                    {extraResult.casualEn}
+                  </p>
+                  {onSpeak && (
+                    <button
+                      type="button"
+                      onClick={() => onSpeak(extraResult.casualEn)}
+                      className="shrink-0 text-indigo-600"
+                    >
+                      <Volume2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs text-slate-800">
+                    <span className="font-bold text-emerald-600">礼貌：</span>
+                    {extraResult.politeEn}
+                  </p>
+                  {onSpeak && (
+                    <button
+                      type="button"
+                      onClick={() => onSpeak(extraResult.politeEn)}
+                      className="shrink-0 text-emerald-600"
+                    >
+                      <Volume2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-[11px] text-slate-500">
+                    💡 {extraResult.tipZh}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleSaveCustomItem(extraResult)}
+                    disabled={savedCustomSet.has(extraResult.casualEn)}
+                    className="shrink-0 rounded-full bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700"
+                  >
+                    {savedCustomSet.has(extraResult.casualEn)
+                      ? "✓ 已存"
+                      : "+ 存表达库"}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* 高频地道词块 */}
@@ -214,28 +613,6 @@ export default function WrapUpModal({
                   </p>
                   <p className="mt-1 text-[11px] italic text-slate-500">
                     “{chunk.example}”
-                  </p>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* 明日新话题预览 */}
-          <div className="space-y-2">
-            <h3 className="text-xs font-bold text-slate-800">
-              已为明天准备好 3 个话题开头
-            </h3>
-            <div className="space-y-1.5">
-              {result.tomorrowStarters.map((starter, idx) => (
-                <div
-                  key={`${starter.topicTitleZh}-${idx}`}
-                  className="rounded-xl border border-amber-100 bg-amber-50/60 px-3 py-2"
-                >
-                  <p className="text-xs font-semibold text-amber-900">
-                    {idx + 1}. {starter.topicTitleZh}
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-amber-800/80">
-                    {starter.openingQuestionEn}
                   </p>
                 </div>
               ))}

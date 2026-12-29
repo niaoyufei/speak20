@@ -5,6 +5,7 @@ import {
   AgeTrack,
   ChatRequestPayload,
   ChatResponsePayload,
+  IntentRewriteResult,
   ProficiencyLevel,
   WrapUpResult,
 } from "@/lib/types";
@@ -56,16 +57,41 @@ Return ONLY a JSON object with a single key "hintWord" containing 1 helpful Engl
 Example: {"hintWord": "light ice"}`;
   }
 
-  if (payload.phase === "WRAP_UP") {
-    return `You are Speak20, an expert spoken English coach finishing a session.
-Scenario practiced: ${scenario.titleEn} (${scenario.titleZh}).
+  if (payload.mode === "rewrite_intent") {
+    return `You are Speak20, a master bilingual spoken English coach.
+Scenario context: ${scenario.titleEn} (${scenario.titleZh}).
 ${trackInstruction(track)}
 ${levelInstruction(level)}
-Analyze the entire conversation and return STRICT JSON matching this exact schema (no extra keys, no markdown):
+The learner clarified in Chinese what they ACTUALLY wanted to say:
+"${payload.chineseIntent || ""}"
+${
+  payload.originalUserSaid
+    ? `Earlier they tried to say: "${payload.originalUserSaid}"`
+    : ""
+}
+Return STRICT JSON with this exact schema:
+{
+  "casualEn": "natural everyday spoken English version that accurately expresses their Chinese intent",
+  "politeEn": "slightly more polite or polished native English version",
+  "keyPhrase": "the 2-4 word core native chunk inside casualEn or politeEn",
+  "tipZh": "1 concise Chinese tip explaining why this sounds native"
+}`;
+  }
+
+  if (payload.phase === "WRAP_UP") {
+    return `You are Speak20, an expert spoken English coach finishing a speaking session.
+Scenario practiced: ${scenario.titleEn} (${scenario.titleZh} - ${scenario.descriptionZh}).
+${trackInstruction(track)}
+${levelInstruction(level)}
+IMPORTANT:
+- Base "rewrites" and "chunks" STRICTLY on what the user ACTUALLY talked about in the conversation (even if the conversation drifted away from the original scenario!).
+- Dynamically decompose this scenario into its natural communicative sub-goals (typically 2 to 5 goals depending on scenario complexity and age track) and honestly mark which ones were completed in the conversation.
+Return STRICT JSON matching this exact schema (no extra keys, no markdown):
 {
   "rewrites": [
     {
-      "userSaid": "an unnatural or simple sentence the user actually said (or likely tried to say)",
+      "userSaid": "an unnatural or simple sentence the user actually said in this chat",
+      "intendedZh": "what you believe the user wanted to express in Chinese",
       "nativeWay": "an age-appropriate natural English upgrade",
       "keyPhrase": "the 2-4 word core phrase inside nativeWay to highlight",
       "tipZh": "1 concise Chinese coaching tip suited for this age group"
@@ -73,7 +99,7 @@ Analyze the entire conversation and return STRICT JSON matching this exact schem
   ],
   "chunks": [
     {
-      "phrase": "reusable high-frequency native chunk suited for this age group",
+      "phrase": "reusable high-frequency native chunk from today's actual discussion",
       "meaningZh": "Chinese meaning",
       "example": "short natural English example sentence"
     }
@@ -83,9 +109,17 @@ Analyze the entire conversation and return STRICT JSON matching this exact schem
       "topicTitleZh": "short Chinese title for tomorrow's topic",
       "openingQuestionEn": "natural English opening question that invites using today's chunks"
     }
-  ]
+  ],
+  "goals": [
+    {
+      "titleZh": "concise Chinese label for one natural goal of this scenario",
+      "completed": true
+    }
+  ],
+  "completionRate": 80,
+  "praiseEn": "1 warm, energetic English congratulation sentence celebrating finishing today's session!"
 }
-Provide exactly 3 items in "rewrites", 3 items in "chunks", and 3 items in "tomorrowStarters".`;
+Provide 3 items in "rewrites", 3 items in "chunks", 3 items in "tomorrowStarters", and 2-5 natural items in "goals" with accurate "completionRate" (0-100 integer).`;
   }
 
   const baseRules = `You are Speak20, a warm, patient spoken English coach.
@@ -218,10 +252,13 @@ export async function POST(req: NextRequest) {
     if (
       payload.phase === "WRAP_UP" ||
       payload.mode === "hint" ||
+      payload.mode === "rewrite_intent" ||
       normalizedHistory[normalizedHistory.length - 1].role !== "user"
     ) {
       const promptText =
-        payload.phase === "WRAP_UP"
+        payload.mode === "rewrite_intent"
+          ? `Please translate and upgrade my exact Chinese intent into native spoken English JSON: "${payload.chineseIntent || ""}"`
+          : payload.phase === "WRAP_UP"
           ? "Please generate the final Wrap Up JSON summary now."
           : payload.mode === "hint"
           ? "Give me 1 English keyword hint now."
@@ -289,6 +326,17 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           hintWord: parsed?.hintWord?.trim() || content.split(/\s+/)[0] || "actually",
         });
+      }
+
+      if (payload.mode === "rewrite_intent") {
+        const parsed = safeParseJson<IntentRewriteResult>(content);
+        if (!parsed || !parsed.casualEn) {
+          return NextResponse.json(
+            { error: "地道表达生成失败，请重试一次。" },
+            { status: 502 }
+          );
+        }
+        return NextResponse.json({ intentRewrite: parsed });
       }
 
       if (payload.phase === "WRAP_UP") {

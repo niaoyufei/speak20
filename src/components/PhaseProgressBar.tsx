@@ -33,10 +33,10 @@ const VOICE_OPTIONS: Array<{ id: VoiceOptionId; label: string }> = [
   { id: "en-GB-SoniaNeural", label: "英式女声" },
 ];
 
-function formatClock(seconds: number, totalSeconds: number): string {
-  const clamped = Math.max(0, Math.min(totalSeconds, seconds));
-  const mm = String(Math.floor(clamped / 60)).padStart(2, "0");
-  const ss = String(clamped % 60).padStart(2, "0");
+function formatClock(seconds: number): string {
+  const safe = Math.max(0, seconds);
+  const mm = String(Math.floor(safe / 60)).padStart(2, "0");
+  const ss = String(safe % 60).padStart(2, "0");
   return `${mm}:${ss}`;
 }
 
@@ -119,11 +119,16 @@ export default function PhaseProgressBar({
         <div className="min-w-0 flex-1 text-center">
           <div className="inline-flex items-center gap-1.5">
             <span className="font-mono text-sm font-bold text-slate-900">
-              {formatClock(elapsedSeconds, totalSeconds)}
+              {formatClock(elapsedSeconds)}
             </span>
             <span className="text-[11px] text-slate-400">
               / {String(trackConfig.totalMinutes).padStart(2, "0")}:00
             </span>
+            {elapsedSeconds > totalSeconds && (
+              <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                已延时
+              </span>
+            )}
           </div>
           <div className="mt-0.5 flex justify-center">
             <span

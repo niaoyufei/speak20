@@ -8,6 +8,7 @@ export const STORAGE_KEYS = {
   TRACK: "speak20_track",
   TRACK_CHOSEN: "speak20_track_chosen",
   PROGRESS: "speak20_progress",
+  STREAK: "speak20_streak",
 } as const;
 
 function isBrowser(): boolean {
@@ -211,5 +212,42 @@ export function markScenarioCompleted(track: AgeTrack, scenarioId: string): void
     }
   } catch {
     // ignore
+  }
+}
+
+export function recordDailyStreak(): number {
+  if (!isBrowser()) return 1;
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    const raw = window.localStorage.getItem(STORAGE_KEYS.STREAK);
+    let count = 1;
+    if (raw) {
+      const parsed = JSON.parse(raw) as { count?: number; lastDate?: string };
+      if (parsed.lastDate === today) {
+        count = Math.max(1, parsed.count || 1);
+      } else if (parsed.lastDate === yesterday) {
+        count = (parsed.count || 0) + 1;
+      }
+    }
+    window.localStorage.setItem(
+      STORAGE_KEYS.STREAK,
+      JSON.stringify({ count, lastDate: today })
+    );
+    return count;
+  } catch {
+    return 1;
+  }
+}
+
+export function getDailyStreak(): number {
+  if (!isBrowser()) return 0;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEYS.STREAK);
+    if (!raw) return 0;
+    const parsed = JSON.parse(raw) as { count?: number };
+    return parsed.count || 0;
+  } catch {
+    return 0;
   }
 }

@@ -144,12 +144,30 @@ export function generateMockChatResponse(
     return { hintWord };
   }
 
+  if (mode === "rewrite_intent") {
+    return {
+      intentRewrite: {
+        casualEn: "Could we go with something a bit more relaxed instead?",
+        politeEn: "Would it be possible to try a slightly looser fit?",
+        keyPhrase: "a slightly looser fit",
+        tipZh: "根据你补充的中文原意，这样说更贴合母语者的自然语气。",
+      },
+    };
+  }
+
   // 阶段四：Wrap Up 返回严格 JSON 结构
   if (phase === "WRAP_UP") {
     return {
       wrapUp: {
         ...MOCK_WRAPUP_BASE,
         rewrites: MOCK_DIAGNOSE_REWRITES,
+        goals: [
+          { titleZh: "自然开启对话并说明需求", completed: true },
+          { titleZh: "沟通具体细节或偏好", completed: true },
+          { titleZh: "礼貌确认并收尾", completed: true },
+        ],
+        completionRate: 100,
+        praiseEn: "Awesome job today! You spoke clearly and finished the whole mission!",
       },
     };
   }

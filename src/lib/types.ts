@@ -64,8 +64,21 @@ export interface Scenario {
 
 export interface RewriteItem {
   userSaid: string;
+  intendedZh?: string;
   nativeWay: string;
   keyPhrase?: string;
+  tipZh: string;
+}
+
+export interface ScenarioGoalItem {
+  titleZh: string;
+  completed: boolean;
+}
+
+export interface IntentRewriteResult {
+  casualEn: string;
+  politeEn: string;
+  keyPhrase: string;
   tipZh: string;
 }
 
@@ -84,6 +97,9 @@ export interface WrapUpResult {
   rewrites: RewriteItem[];
   chunks: ChunkItem[];
   tomorrowStarters: TomorrowStarter[];
+  goals?: ScenarioGoalItem[];
+  completionRate?: number;
+  praiseEn?: string;
 }
 
 export interface LibraryChunk extends ChunkItem {
@@ -116,7 +132,9 @@ export interface ChatRequestPayload {
   track?: AgeTrack;
   level?: ProficiencyLevel;
   yesterdayChunks?: ChunkItem[];
-  mode?: "chat" | "hint";
+  mode?: "chat" | "hint" | "rewrite_intent";
+  chineseIntent?: string;
+  originalUserSaid?: string;
   diagnoseTurn?: number;
 }
 
@@ -126,6 +144,7 @@ export interface ChatResponsePayload {
   highlights?: HighlightPhrase[];
   hintWord?: string;
   diagnosticRewrites?: RewriteItem[];
+  intentRewrite?: IntentRewriteResult;
   wrapUp?: WrapUpResult;
   isSpotCheck?: boolean;
   error?: string;

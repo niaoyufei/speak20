@@ -21,6 +21,7 @@ import {
   getAuthState,
   getLastWrapUp,
   markScenarioCompleted,
+  recordDailyStreak,
   saveChunksToLibrary,
   saveLastWrapUp,
 } from "@/lib/storage";
@@ -150,6 +151,14 @@ function PracticeSessionInner() {
   const [yesterdayChunks, setYesterdayChunks] = useState<ChunkItem[]>([]);
   const [wrapUpResult, setWrapUpResult] = useState<WrapUpResult | null>(null);
   const [wrapUpOpen, setWrapUpOpen] = useState(false);
+  const [streakDays, setStreakDays] = useState(1);
+
+  // 柔性延时机制：到点不硬切，弹出温和提示让用户决定「+3分钟继续聊」或「进入下一阶段」
+  const [roleplayExtraSec, setRoleplayExtraSec] = useState(0);
+  const [totalExtraSec, setTotalExtraSec] = useState(0);
+  const [timeUpPrompt, setTimeUpPrompt] = useState<"ROLEPLAY" | "SESSION" | null>(
+    null
+  );
 
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const sharedAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -403,8 +412,13 @@ function PracticeSessionInner() {
         if (nextPhase === "WRAP_UP" && data.wrapUp) {
           saveLastWrapUp(data.wrapUp);
           markScenarioCompleted(track, scenario.id);
+          const streak = recordDailyStreak();
+          setStreakDays(streak);
           setWrapUpResult(data.wrapUp);
           setWrapUpOpen(true);
+          if (data.wrapUp.praiseEn) {
+            void speakEnglish(data.wrapUp.praiseEn);
+          }
           return true;
         }
 
@@ -514,9 +528,13 @@ function PracticeSessionInner() {
     ]
   );
 
-  // 动态倒计时自动接管状态机
+  // 动态倒计时：Warmup 柔和切入 Roleplay；Roleplay/整场到点不硬切，弹出「+3分钟继续聊 / 进入下一阶段」
   useEffect(() => {
     if (phase === "WRAP_UP") return;
+
+    const effectiveRoleplayEnd = roleplayEndSeconds + roleplayExtraSec;
+    const effectiveSessionEnd =
+      sessionTotalSeconds + roleplayExtraSec + totalExtraSec;
 
     const timer = setInterval(() => {
       setElapsedSeconds((prev) => {
@@ -524,22 +542,31 @@ function PracticeSessionInner() {
         if (next === warmupEndSeconds && !phaseTriggeredRef.current.has("ROLEPLAY")) {
           queueMicrotask(() => enterPhase("ROLEPLAY"));
         } else if (
-          next === roleplayEndSeconds &&
+          next === effectiveRoleplayEnd &&
+          phase === "ROLEPLAY" &&
           !phaseTriggeredRef.current.has("DIAGNOSE")
         ) {
-          queueMicrotask(() => enterPhase("DIAGNOSE"));
+          queueMicrotask(() => setTimeUpPrompt("ROLEPLAY"));
         } else if (
-          next >= sessionTotalSeconds &&
+          next === effectiveSessionEnd &&
           !phaseTriggeredRef.current.has("WRAP_UP")
         ) {
-          queueMicrotask(() => enterPhase("WRAP_UP"));
+          queueMicrotask(() => setTimeUpPrompt("SESSION"));
         }
-        return Math.min(sessionTotalSeconds, next);
+        return next;
       });
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [enterPhase, phase, roleplayEndSeconds, sessionTotalSeconds, warmupEndSeconds]);
+  }, [
+    enterPhase,
+    phase,
+    roleplayEndSeconds,
+    roleplayExtraSec,
+    sessionTotalSeconds,
+    totalExtraSec,
+    warmupEndSeconds,
+  ]);
 
   async function handleUserUtterance(text: string, existingPlaceholderId?: string) {
     const clean = text.trim();
@@ -834,6 +861,9 @@ function PracticeSessionInner() {
               {msg.diagnosticRewrites && msg.diagnosticRewrites.length > 0 && (
                 <DiagnosticCard
                   rewrites={msg.diagnosticRewrites}
+                  scenarioId={scenario.id}
+                  track={track}
+                  level={level}
                   onSpeak={(text) => void speakEnglish(text, true)}
                 />
               )}
@@ -952,6 +982,48 @@ function PracticeSessionInner() {
         <div ref={scrollEndRef} />
       </main>
 
+      {/* 柔性延时提示条：到点不硬打断，允许 +3 分钟继续聊 */}
+      {timeUpPrompt && (
+        <div className="mx-3.5 mb-2 flex items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 shadow-xs">
+          <span className="font-semibold">
+            {timeUpPrompt === "ROLEPLAY"
+              ? "⏰ 场景实战时间到啦"
+              : "⏰ 今日练习时间到啦"}
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (timeUpPrompt === "ROLEPLAY") {
+                  setRoleplayExtraSec((s) => s + 180);
+                } else {
+                  setTotalExtraSec((s) => s + 180);
+                }
+                setTimeUpPrompt(null);
+              }}
+              className="rounded-full bg-white px-2.5 py-1 text-[11px] font-bold text-amber-800 ring-1 ring-amber-300 active:scale-95"
+            >
+              +3 分钟继续聊
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const mode = timeUpPrompt;
+                setTimeUpPrompt(null);
+                if (mode === "ROLEPLAY") {
+                  enterPhase("DIAGNOSE");
+                } else {
+                  enterPhase("WRAP_UP");
+                }
+              }}
+              className="rounded-full bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-white active:scale-95"
+            >
+              {timeUpPrompt === "ROLEPLAY" ? "进入诊断" : "生成复盘"}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 底部防抢话录音控制区 */}
       <VoiceControlBar
         disabled={phase === "WRAP_UP"}
@@ -989,7 +1061,12 @@ function PracticeSessionInner() {
         open={wrapUpOpen}
         result={wrapUpResult}
         elapsedSeconds={elapsedSeconds}
+        streakDays={streakDays}
+        track={track}
+        level={level}
+        scenarioId={scenario.id}
         scenarioTitleZh={scenario.titleZh}
+        onSpeak={(text) => void speakEnglish(text, true)}
         onClose={() => setWrapUpOpen(false)}
         onFinishHome={() => router.push("/")}
       />

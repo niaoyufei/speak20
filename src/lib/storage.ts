@@ -6,6 +6,8 @@ export const STORAGE_KEYS = {
   LIBRARY: "speak20_library",
   LAST_WRAPUP: "speak20_last_wrapup",
   TRACK: "speak20_track",
+  TRACK_CHOSEN: "speak20_track_chosen",
+  PROGRESS: "speak20_progress",
 } as const;
 
 function isBrowser(): boolean {
@@ -167,6 +169,46 @@ export function saveTrack(track: AgeTrack): void {
   if (!isBrowser()) return;
   try {
     window.localStorage.setItem(STORAGE_KEYS.TRACK, track);
+    window.localStorage.setItem(STORAGE_KEYS.TRACK_CHOSEN, "true");
+  } catch {
+    // ignore
+  }
+}
+
+export function hasChosenTrack(): boolean {
+  if (!isBrowser()) return false;
+  try {
+    return window.localStorage.getItem(STORAGE_KEYS.TRACK_CHOSEN) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function getCompletedScenarioIds(track: AgeTrack): string[] {
+  if (!isBrowser()) return [];
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEYS.PROGRESS);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Partial<Record<AgeTrack, string[]>>;
+    const list = parsed?.[track];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export function markScenarioCompleted(track: AgeTrack, scenarioId: string): void {
+  if (!isBrowser() || !scenarioId) return;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEYS.PROGRESS);
+    const parsed = raw
+      ? (JSON.parse(raw) as Partial<Record<AgeTrack, string[]>>)
+      : {};
+    const current = Array.isArray(parsed[track]) ? parsed[track]! : [];
+    if (!current.includes(scenarioId)) {
+      parsed[track] = [...current, scenarioId];
+      window.localStorage.setItem(STORAGE_KEYS.PROGRESS, JSON.stringify(parsed));
+    }
   } catch {
     // ignore
   }

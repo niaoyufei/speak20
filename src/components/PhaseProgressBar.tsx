@@ -6,7 +6,6 @@ import {
   BookOpen,
   FastForward,
   Flag,
-  Languages,
   SlidersHorizontal,
 } from "lucide-react";
 import { SessionPhase, TrackConfig, VoiceOptionId } from "@/lib/types";
@@ -17,7 +16,6 @@ interface PhaseProgressBarProps {
   trackConfig: TrackConfig;
   scenarioTitleZh: string;
   diagnoseTurns: number;
-  showAllTranslations: boolean;
   voice: VoiceOptionId;
   speechRate: number;
   onBack: () => void;
@@ -25,7 +23,6 @@ interface PhaseProgressBarProps {
   onJumpDiagnose: () => void;
   onWrapUpNow: () => void;
   onOpenVocab: () => void;
-  onToggleTranslations: () => void;
   onChangeVoice: (voice: VoiceOptionId) => void;
   onChangeRate: (rate: number) => void;
 }
@@ -49,7 +46,6 @@ export default function PhaseProgressBar({
   trackConfig,
   scenarioTitleZh,
   diagnoseTurns,
-  showAllTranslations,
   voice,
   speechRate,
   onBack,
@@ -57,7 +53,6 @@ export default function PhaseProgressBar({
   onJumpDiagnose,
   onWrapUpNow,
   onOpenVocab,
-  onToggleTranslations,
   onChangeVoice,
   onChangeRate,
 }: PhaseProgressBarProps) {
@@ -228,7 +223,7 @@ export default function PhaseProgressBar({
         </div>
       </div>
 
-      {/* 轻量学习工具栏：场景词袋 / 双语翻译开关 / 音色语速 */}
+      {/* 轻量学习工具栏：场景词袋 / 音色语速 */}
       <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-slate-100 pt-2">
         <button
           type="button"
@@ -239,33 +234,18 @@ export default function PhaseProgressBar({
           场景词袋
         </button>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onToggleTranslations}
-            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition active:scale-95 ${
-              showAllTranslations
-                ? "bg-emerald-100 text-emerald-800"
-                : "bg-slate-100 text-slate-600"
-            }`}
-          >
-            <Languages className="h-3 w-3" />
-            {showAllTranslations ? "已显译文" : "译文隐藏"}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setAudioMenuOpen((prev) => !prev)}
-            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition active:scale-95 ${
-              audioMenuOpen
-                ? "bg-slate-900 text-white"
-                : "bg-slate-100 text-slate-600"
-            }`}
-          >
-            <SlidersHorizontal className="h-3 w-3" />
-            {currentVoiceLabel} · {speechRate}x
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => setAudioMenuOpen((prev) => !prev)}
+          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition active:scale-95 ${
+            audioMenuOpen
+              ? "bg-slate-900 text-white"
+              : "bg-slate-100 text-slate-600"
+          }`}
+        >
+          <SlidersHorizontal className="h-3 w-3" />
+          {currentVoiceLabel} · {speechRate}x
+        </button>
       </div>
 
       {/* 音色 & 语速快捷面板 */}

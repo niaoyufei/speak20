@@ -20,6 +20,7 @@ import { getScenarioById } from "@/lib/scenarios";
 import {
   getAuthState,
   getLastWrapUp,
+  markScenarioCompleted,
   saveChunksToLibrary,
   saveLastWrapUp,
 } from "@/lib/storage";
@@ -127,8 +128,7 @@ function PracticeSessionInner() {
   const [hintWord, setHintWord] = useState<string | null>(null);
   const [hintLoading, setHintLoading] = useState(false);
 
-  // 双语翻译默认隐藏，点击单条气泡或顶部开关才显示
-  const [showAllTranslations, setShowAllTranslations] = useState(false);
+  // 仅控制单条气泡的中文译文显示/隐藏（默认隐藏，点句尾「译」展开）
   const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set());
 
   // 点击高亮词块后展示释义和收藏提示
@@ -402,6 +402,7 @@ function PracticeSessionInner() {
 
         if (nextPhase === "WRAP_UP" && data.wrapUp) {
           saveLastWrapUp(data.wrapUp);
+          markScenarioCompleted(track, scenario.id);
           setWrapUpResult(data.wrapUp);
           setWrapUpOpen(true);
           return true;
@@ -756,7 +757,6 @@ function PracticeSessionInner() {
         trackConfig={trackConfig}
         scenarioTitleZh={scenario.titleZh}
         diagnoseTurns={diagnoseUserTurns}
-        showAllTranslations={showAllTranslations}
         voice={voice}
         speechRate={speechRate}
         onBack={() => router.push("/")}
@@ -770,7 +770,6 @@ function PracticeSessionInner() {
           }
         }}
         onOpenVocab={() => setVocabOpen(true)}
-        onToggleTranslations={() => setShowAllTranslations((prev) => !prev)}
         onChangeVoice={(v) => setVoice(v)}
         onChangeRate={(r) => setSpeechRate(r)}
       />
@@ -827,7 +826,7 @@ function PracticeSessionInner() {
             );
           }
 
-          const isZhVisible = showAllTranslations || revealedIds.has(msg.id);
+          const isZhVisible = revealedIds.has(msg.id);
           const selectedPhrase = activePhraseMap[msg.id];
 
           return (
@@ -854,7 +853,7 @@ function PracticeSessionInner() {
                     </div>
                   )}
 
-                  {/* 英文内容（重点词组自带柔和胶囊高亮，点击可看释义并收藏） */}
+                  {/* 英文内容 + 句尾紧跟单句「译」开关 */}
                   <p>
                     {renderHighlightedContent(
                       msg.content,
@@ -864,6 +863,21 @@ function PracticeSessionInner() {
                           ...prev,
                           [msg.id]: phrase,
                         }))
+                    )}
+                    {msg.translationZh && (
+                      <button
+                        type="button"
+                        onClick={() => toggleSingleTranslation(msg.id)}
+                        title={isZhVisible ? "隐藏本句中文" : "查看本句中文"}
+                        className={`ml-1.5 inline-flex align-middle items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold transition active:scale-95 ${
+                          isZhVisible
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-slate-100 text-slate-500 hover:bg-slate-200"
+                        }`}
+                      >
+                        <Languages className="h-2.5 w-2.5" />
+                        译
+                      </button>
                     )}
                   </p>
 
@@ -902,30 +916,15 @@ function PracticeSessionInner() {
                     </div>
                   )}
 
-                  {/* 中文译文（默认隐藏，点击查看） */}
+                  {/* 单句中文译文（点句尾「译」展开/收起） */}
                   {msg.translationZh && isZhVisible && (
                     <p className="mt-2 border-t border-slate-100 pt-1.5 text-xs leading-relaxed text-slate-500">
                       {msg.translationZh}
                     </p>
                   )}
 
-                  {/* 气泡底部操作：查看译文 + 真人朗读 */}
-                  <div className="mt-2 flex items-center justify-end gap-1.5">
-                    {msg.translationZh && !showAllTranslations && (
-                      <button
-                        type="button"
-                        onClick={() => toggleSingleTranslation(msg.id)}
-                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition active:scale-95 ${
-                          isZhVisible
-                            ? "bg-emerald-50 text-emerald-700"
-                            : "bg-slate-100 text-slate-600 hover:bg-slate-200/70"
-                        }`}
-                      >
-                        <Languages className="h-3 w-3" />
-                        {isZhVisible ? "收起中文" : "看中文"}
-                      </button>
-                    )}
-
+                  {/* 气泡底部仅保留真人朗读 */}
+                  <div className="mt-2 flex items-center justify-end">
                     <button
                       type="button"
                       onClick={() => void speakEnglish(msg.content, true)}

@@ -184,5 +184,21 @@ export interface ChatResponsePayload {
   generatedScene?: GeneratedScenePayload;
   wrapUp?: WrapUpResult;
   isSpotCheck?: boolean;
+  quota?: { todayTurns: number; dailyLimit: number };
   error?: string;
+}
+
+export interface AccountUser {
+  id: string;
+  username: string;
+  display_name: string;
+  role: "user" | "admin";
+  daily_limit: number;
+  is_active: boolean;
+  preferred_track: string;
+  streak_days: number;
+  total_sessions: number;
+  total_minutes: number;
+  total_turns: number;
+  today_turns: number;
 }

@@ -17,7 +17,7 @@
 
 ## 2. 技术栈与防踩坑红线（严禁违反）
 - **核心框架**：Next.js（App Router + TypeScript）、Tailwind CSS、`lucide-react` 图标库、`html-to-image`（用于把复盘卡导出成 PNG 图片）。
-- **零数据库**：严禁安装 Prisma、Supabase 等任何数据库。所有个人数据全部存在浏览器 `localStorage` 中。
+- **云端账户与用量控费（Supabase 独立表前缀 `speak20_*`）**：共用现有 Supabase 项目，所有表严格以 `speak20_` 开头（与原项目零冲突），由后端 API 代理读写（国内免翻墙）。支持「用户名 + 密码 + 朋友邀请码」注册登录、每人每日默认 10 轮对话上限（管理员 `niaoyufei` 不受限且可在 `/admin` 查看独立用户数、每人每日/累计用量并随时调整限额或停用账号），同时兼容本地 `localStorage` 缓存与首次登录同步。
 - **国内网络免翻墙兼容**：
   - **严禁使用浏览器自带的 `SpeechRecognition` / `webkitSpeechRecognition`**（底层连谷歌，国内直接报错）。
   - **语音转文字（STT）**：前端使用 `MediaRecorder` 录音（必须同时兼容安卓 Chrome 的 `audio/webm` 和苹果 Safari 的 `audio/mp4`）-> 发送到后端 `/api/stt` -> 转发给 OpenAI 兼容格式的国内语音识别接口（环境变量：`STT_BASE_URL`、`STT_API_KEY`、`STT_MODEL`）。

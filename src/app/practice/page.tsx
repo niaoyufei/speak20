@@ -480,6 +480,19 @@ function PracticeSessionInner() {
           if (data.wrapUp.praiseEn) {
             void speakEnglish(data.wrapUp.praiseEn);
           }
+          // 静默上报本次练习记录到云端后台（时长/轮数/完成度/学段）
+          void fetch("/api/sessions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              track,
+              scenarioTitle: scenario.titleZh,
+              durationSeconds: elapsedSeconds,
+              turnsCount: userTurnCountRef.current,
+              completionRate: data.wrapUp.completionRate,
+              streakDays: streak,
+            }),
+          }).catch(() => {});
           return true;
         }
 

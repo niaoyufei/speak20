@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import { checkAndIncrementDailyTurn, getCurrentUser } from "@/lib/auth-server";
 import { generateMockChatResponse } from "@/lib/mock-engine";
 import { getScenarioById } from "@/lib/scenarios";
+import { isSupabaseConfigured } from "@/lib/supabase-server";
 import {
   AgeTrack,
   ChatRequestPayload,
@@ -261,6 +263,40 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(result);
     }
 
+    // 开启云端账户时：校验登录态并对普通用户执行每日 10 轮上限控费（WRAP_UP 复盘与 hint 求救不拦截）
+    let quotaInfo: { todayTurns: number; dailyLimit: number } | undefined;
+    if (isSupabaseConfigured()) {
+      const currentUser = await getCurrentUser();
+      if (!currentUser) {
+        return NextResponse.json(
+          { error: "请先登录个人账号后再使用 AI 对话。" },
+          { status: 401 }
+        );
+      }
+
+      const countsAsTurn =
+        payload.phase !== "WRAP_UP" && payload.mode !== "hint";
+      if (countsAsTurn) {
+        const quota = await checkAndIncrementDailyTurn(currentUser);
+        if (!quota.allowed) {
+          return NextResponse.json(
+            {
+              error: quota.reason || "今日对话额度已用完，明天 0 点自动恢复。",
+              quota: {
+                todayTurns: quota.todayTurns,
+                dailyLimit: quota.dailyLimit,
+              },
+            },
+            { status: 429 }
+          );
+        }
+        quotaInfo = {
+          todayTurns: quota.todayTurns,
+          dailyLimit: quota.dailyLimit,
+        };
+      }
+    }
+
     const baseUrl = (
       process.env.LLM_BASE_URL || "https://api.deepseek.com/v1"
     ).replace(/\/+$/, "");
@@ -434,6 +470,7 @@ export async function POST(req: NextRequest) {
             ? parsed.diagnosticRewrites
             : undefined,
           isSpotCheck: payload.phase === "SPOT_CHECK",
+          quota: quotaInfo,
         });
       }
 
@@ -441,6 +478,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         reply: content,
         isSpotCheck: payload.phase === "SPOT_CHECK",
+        quota: quotaInfo,
       });
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") {

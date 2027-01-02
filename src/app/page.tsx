@@ -12,6 +12,7 @@ import {
   Layers,
   LogOut,
   Play,
+  Shield,
   Sparkles,
   Wand2,
 } from "lucide-react";
@@ -39,6 +40,7 @@ import {
 } from "@/lib/storage";
 import { getTrackConfig, TRACK_LIST } from "@/lib/tracks";
 import {
+  AccountUser,
   AgeTrack,
   CustomSceneRecord,
   LibraryChunk,
@@ -67,6 +69,8 @@ function getNextSequentialScenario(
 export default function HomePage() {
   const router = useRouter();
   const [hydrated, setHydrated] = useState(false);
+  const [accountsEnabled, setAccountsEnabled] = useState(false);
+  const [accountUser, setAccountUser] = useState<AccountUser | null>(null);
   const [verified, setVerified] = useState(false);
 
   // 分步引导：首次进入先选阶段；选完后进入极简今日主线页，顶部随时可切回重选
@@ -91,9 +95,7 @@ export default function HomePage() {
   const trackScenarios = getScenariosByTrack(track);
 
   useEffect(() => {
-    const auth = getAuthState();
-    setVerified(Boolean(auth?.verified));
-
+    let active = true;
     const chosen = hasChosenTrack();
     const savedTrack = getSavedTrack();
     const done = getCompletedScenarioIds(savedTrack);
@@ -109,7 +111,32 @@ export default function HomePage() {
     setLastWrapUp(getLastWrapUp());
     setLibrary(getLibraryChunks());
     setTextbookText(getTextbookInput());
-    setHydrated(true);
+
+    fetchWithTimeout("/api/auth/me", { method: "GET" }, 8000)
+      .then((res) => res.json())
+      .then((data: { accountsEnabled?: boolean; user?: AccountUser | null }) => {
+        if (!active) return;
+        const enabled = Boolean(data.accountsEnabled);
+        setAccountsEnabled(enabled);
+        if (enabled) {
+          setAccountUser(data.user ?? null);
+          setVerified(Boolean(data.user));
+        } else {
+          const auth = getAuthState();
+          setVerified(Boolean(auth?.verified));
+        }
+        setHydrated(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        const auth = getAuthState();
+        setVerified(Boolean(auth?.verified));
+        setHydrated(true);
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   function handlePickTrack(nextTrack: AgeTrack) {
@@ -191,8 +218,12 @@ export default function HomePage() {
     router.push(`/practice?${params.toString()}`);
   }
 
-  function handleLogoutAuth() {
+  async function handleLogoutAuth() {
     clearAuthState();
+    if (accountsEnabled) {
+      await fetch("/api/auth/me", { method: "DELETE" }).catch(() => {});
+      setAccountUser(null);
+    }
     setVerified(false);
   }
 
@@ -205,7 +236,15 @@ export default function HomePage() {
   }
 
   if (!verified) {
-    return <AuthGate onVerified={() => setVerified(true)} />;
+    return (
+      <AuthGate
+        accountsEnabled={accountsEnabled}
+        onVerified={(user) => {
+          if (user) setAccountUser(user);
+          setVerified(true);
+        }}
+      />
+    );
   }
 
   // Step 1：极简分步引导——先选学习阶段
@@ -293,6 +332,17 @@ export default function HomePage() {
         </button>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {accountUser?.role === "admin" && (
+            <button
+              type="button"
+              onClick={() => router.push("/admin")}
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-white shadow-2xs active:scale-95"
+            >
+              <Shield className="h-3.5 w-3.5 text-amber-300" />
+              后台
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -310,15 +360,35 @@ export default function HomePage() {
 
           <button
             type="button"
-            onClick={handleLogoutAuth}
-            title="退出暗号验证"
-            aria-label="退出暗号验证"
+            onClick={() => void handleLogoutAuth()}
+            title="退出登录"
+            aria-label="退出登录"
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-400 hover:text-slate-600 active:scale-95"
           >
             <LogOut className="h-3.5 w-3.5" />
           </button>
         </div>
       </header>
+
+      {/* 登录账户与今日额度轻提示条 */}
+      {accountUser && (
+        <div className="mt-2.5 flex items-center justify-between px-1 text-[11px] text-slate-500">
+          <span>
+            当前账号：<strong className="text-slate-800">{accountUser.username}</strong>
+          </span>
+          <span
+            className={`rounded-full px-2 py-0.5 font-semibold ${
+              accountUser.role !== "admin" &&
+              accountUser.today_turns >= accountUser.daily_limit
+                ? "bg-rose-100 text-rose-700"
+                : "bg-slate-100 text-slate-600"
+            }`}
+          >
+            今日对话：{accountUser.today_turns} /{" "}
+            {accountUser.role === "admin" ? "∞" : accountUser.daily_limit} 轮
+          </span>
+        </div>
+      )}
 
       {/* 今日主线唯一核心卡片（默认按顺序推进，支持随时换场景或预习词袋） */}
       <section
